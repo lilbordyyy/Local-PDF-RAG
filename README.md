@@ -30,14 +30,12 @@ PDF files --> pypdf (page text) --> chunker (450 chars, 60 overlap)
 
 ## Quick Start (Windows)
 
-Requires [uv](https://docs.astral.sh/uv/) and [Ollama](https://ollama.com/download).
-
 ```powershell
 .\install.ps1
 uv run streamlit run app.py
 ```
 
-`install.ps1` checks `uv` and `ollama`, asks for your PC tier (`1` Minimum / `2` Recommended / `3` Best), installs Python dependencies, pulls the matching model, and saves `config/hardware_profile.json`.
+`install.ps1` checks for `uv` and `Ollama` (offers to install missing tools via `winget`, or pass `-AutoInstall`), asks for your PC tier (`1` Minimum / `2` Recommended / `3` Best), installs Python dependencies, pulls the matching model, and saves `config/hardware_profile.json`.
 
 | Tier | Target Hardware | Model | Approx. Memory | `num_ctx` | `top_k` |
 | :--- | :--- | :--- | :--- | :--- | :--- |
