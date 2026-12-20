@@ -6,24 +6,27 @@
     "model": "qwen2.5:1.5b",
     "approx_memory": "~1.1 GB",
     "num_ctx": 2048,
-    "top_k": 3
+    "top_k": 3,
+    "vision": false
   },
   "recommended": {
     "id": "recommended",
-    "label": "Recommended (4 GB VRAM GPU)",
+    "label": "Recommended (4 GB VRAM GPU, Vision)",
     "target_hardware": "4 GB VRAM GPU",
-    "model": "qwen2.5:3b",
-    "approx_memory": "~2.1 GB",
-    "num_ctx": 3072,
-    "top_k": 4
+    "model": "gemma3:4b",
+    "approx_memory": "~3.3 GB",
+    "num_ctx": 4096,
+    "top_k": 5,
+    "vision": true
   },
   "best": {
     "id": "best",
-    "label": "Best (8 GB+ VRAM GPU)",
+    "label": "Best (8 GB+ VRAM GPU, Vision)",
     "target_hardware": "8 GB+ VRAM GPU",
-    "model": "qwen2.5:7b",
-    "approx_memory": "~4.7 GB",
+    "model": "qwen2.5vl:7b",
+    "approx_memory": "~6.0 GB",
     "num_ctx": 4096,
-    "top_k": 5
+    "top_k": 6,
+    "vision": true
   }
 }

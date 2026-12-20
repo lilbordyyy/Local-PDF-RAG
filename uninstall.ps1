@@ -118,7 +118,7 @@ if (Test-Path -LiteralPath $HfModelDir) {
 
 # 4. Pulled Ollama models used by local-pdf-rag
 if (Get-Command ollama -ErrorAction SilentlyContinue) {
-    if (Confirm-Action -Prompt "Remove local-pdf-rag Ollama models (qwen2.5:1.5b, 3b, 7b if installed)?") {
+    if (Confirm-Action -Prompt "Remove local-pdf-rag Ollama models (qwen2.5, gemma3:4b, qwen2.5vl:7b if installed)?") {
         $PrevAction = $ErrorActionPreference
         try {
             $ErrorActionPreference = 'Continue'
@@ -137,7 +137,7 @@ if (Get-Command ollama -ErrorAction SilentlyContinue) {
                         $InstalledNames += $FirstCol
                     }
                 }
-                foreach ($Model in @('qwen2.5:1.5b', 'qwen2.5:3b', 'qwen2.5:7b')) {
+                foreach ($Model in @('qwen2.5:1.5b', 'qwen2.5:3b', 'qwen2.5:7b', 'gemma3:4b', 'qwen2.5vl:7b')) {
                     if ($InstalledNames -contains $Model) {
                         Write-Host "Removing $Model..." -ForegroundColor Cyan
                         & ollama rm $Model

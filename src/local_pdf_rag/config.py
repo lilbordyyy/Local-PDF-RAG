@@ -27,6 +27,7 @@ class HardwareProfile:
     approx_memory: str
     num_ctx: int
     top_k: int
+    vision: bool = False
 
 
 def load_profiles(profiles_path: Path | str = DEFAULT_PROFILES_PATH) -> dict[str, HardwareProfile]:
@@ -43,6 +44,7 @@ def load_profiles(profiles_path: Path | str = DEFAULT_PROFILES_PATH) -> dict[str
             approx_memory=str(item["approx_memory"]),
             num_ctx=int(item["num_ctx"]),
             top_k=int(item["top_k"]),
+            vision=bool(item.get("vision", False)),
         )
     return profiles
 
@@ -70,6 +72,7 @@ def load_active_profile(
                 approx_memory=str(raw.get("approx_memory", "Unknown")),
                 num_ctx=int(raw.get("num_ctx", 3072)),
                 top_k=int(raw.get("top_k", 4)),
+                vision=bool(raw.get("vision", False)),
             )
         except (json.JSONDecodeError, KeyError, TypeError, ValueError, OSError):
             pass

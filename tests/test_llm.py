@@ -278,3 +278,35 @@ def test_system_prompt_connects_variants_and_tables() -> None:
     assert "markdown tables" in lowered
     assert "variants" in lowered
     assert "partial or closely related" in lowered
+
+
+def test_answer_uses_chat_endpoint_with_vision_images() -> None:
+    client = OllamaClient()
+    results = _sample_results()
+    mock_reply = {
+        "message": {
+            "role": "assistant",
+            "content": "The graph peaks at equilibrium [Physics_Ch4.pdf, p. 2].",
+        }
+    }
+    captured_payload: dict = {}
+
+    def fake_urlopen(request, timeout):
+        captured_payload["url"] = request.full_url
+        captured_payload["body"] = json.loads(request.data.decode("utf-8"))
+        return _mock_http_response(mock_reply)
+
+    with patch.object(client, "_urlopen", side_effect=fake_urlopen):
+        result = client.answer(
+            question="Describe the graph",
+            results=results,
+            model="gemma3:4b",
+            num_ctx=4096,
+            images=["ZmFrZS1wbmc="],
+        )
+
+    assert captured_payload["url"].endswith("/api/chat")
+    assert captured_payload["body"]["messages"][1]["images"] == ["ZmFrZS1wbmc="]
+    assert result.found is True
+    assert result.used_vision is True
+    assert result.citations == ["Physics_Ch4.pdf, p. 2"]
