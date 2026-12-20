@@ -1,0 +1,69 @@
+"""Unit tests for PDF extraction and chunking."""
+
+from __future__ import annotations
+
+from pathlib import Path
+
+import pytest
+from conftest import make_pdf
+
+from local_pdf_rag.ingest import chunk_text, extract_pages, ingest_folder, ingest_pdf
+
+
+def test_extract_pages_skips_empty_and_normalizes_whitespace(tmp_path: Path) -> None:
+    pdf_path = make_pdf(
+        tmp_path / "notes.pdf",
+        [
+            "Newton   first   law\n\nstates inertia.",
+            "   ",
+            "Kinetic energy equals half mass times velocity squared.",
+        ],
+    )
+    pages = extract_pages(pdf_path)
+    assert pages == [
+        (1, "Newton first law states inertia."),
+        (3, "Kinetic energy equals half mass times velocity squared."),
+    ]
+
+
+def test_chunk_text_respects_size_and_overlap() -> None:
+    words = [f"word{i}" for i in range(60)]
+    text = " ".join(words)
+    chunks = chunk_text(text, chunk_size=120, overlap=25)
+    assert len(chunks) > 2
+    assert all(len(chunk) <= 120 for chunk in chunks)
+    # Consecutive chunks should share at least one word from the overlap region.
+    for left, right in zip(chunks, chunks[1:], strict=False):
+        assert set(left.split()) & set(right.split())
+
+
+def test_chunk_text_edge_cases_and_validation() -> None:
+    assert chunk_text("   ") == []
+    assert chunk_text("short text", chunk_size=450, overlap=60) == ["short text"]
+    with pytest.raises(ValueError):
+        chunk_text("abc", chunk_size=0, overlap=0)
+    with pytest.raises(ValueError):
+        chunk_text("abc", chunk_size=50, overlap=50)
+    with pytest.raises(ValueError):
+        chunk_text("abc", chunk_size=50, overlap=-1)
+
+
+def test_ingest_pdf_assigns_deterministic_chunk_ids(tmp_path: Path) -> None:
+    pdf_path = make_pdf(
+        tmp_path / "physics.pdf",
+        ["Force equals mass times acceleration.", "Momentum is mass times velocity."],
+    )
+    chunks = ingest_pdf(pdf_path, chunk_size=450, overlap=60)
+    assert len(chunks) == 2
+    assert chunks[0].chunk_id == "physics.pdf::p1::c0"
+    assert chunks[0].source == "physics.pdf"
+    assert chunks[0].page == 1
+    assert chunks[1].chunk_id == "physics.pdf::p2::c0"
+    assert chunks[1].page == 2
+
+
+def test_ingest_folder_reads_all_pdfs_sorted(tmp_path: Path) -> None:
+    make_pdf(tmp_path / "b_stats.pdf", ["Mean is the arithmetic average."])
+    make_pdf(tmp_path / "a_chem.pdf", ["Atomic number equals proton count."])
+    chunks = ingest_folder(tmp_path)
+    assert [chunk.source for chunk in chunks] == ["a_chem.pdf", "b_stats.pdf"]
