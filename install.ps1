@@ -182,6 +182,7 @@ if ($SkipPull) {
     $WizardArgs += '--skip-pull'
 }
 
+$OllamaProc = $null
 $PrevErrorAction = $ErrorActionPreference
 Push-Location -LiteralPath $RepoRoot
 try {
@@ -200,7 +201,6 @@ try {
     # Ensure Ollama daemon is running before setup_wizard invokes 'ollama pull'.
     if (-not $SkipPull -and -not (Test-OllamaReady)) {
         Write-Host "Starting Ollama daemon so the model can be pulled..." -ForegroundColor Cyan
-        $OllamaProc = $null
         try {
             $OllamaProc = Start-Process -FilePath 'ollama' -ArgumentList 'serve' -WindowStyle Hidden -PassThru
         }
@@ -229,6 +229,14 @@ try {
 finally {
     $ErrorActionPreference = $PrevErrorAction
     Pop-Location
+    if ($null -ne $OllamaProc -and -not $OllamaProc.HasExited) {
+        try {
+            & taskkill /PID $OllamaProc.Id /T /F 2>$null | Out-Null
+        }
+        catch {
+            Stop-Process -Id $OllamaProc.Id -Force -ErrorAction SilentlyContinue
+        }
+    }
 }
 
 if ($ExitCode -ne 0) {

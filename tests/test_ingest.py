@@ -115,3 +115,17 @@ def test_chunk_text_prefers_paragraph_and_line_breaks() -> None:
     assert len(chunks) >= 2
     assert chunks[0] == "Paragraph one has several words explaining the first law."
     assert "| ColA | ColB |" in chunks[1]
+
+
+def test_chunk_text_repeats_markdown_table_header_on_split() -> None:
+    table = (
+        "| Subject | Date |\n"
+        "| --- | --- |\n"
+        "| Chemistry WCH1101 | 09/10/2025 |\n"
+        "| Mathematics WME0101 | 13/10/2025 |\n"
+        "| Physics WPH1301 | 17/10/2025 |\n"
+        "| Biology WBI1101 | 20/10/2025 |"
+    )
+    chunks = chunk_text(table, chunk_size=110, overlap=15)
+    assert len(chunks) >= 2
+    assert all("| Subject | Date |" in chunk for chunk in chunks)

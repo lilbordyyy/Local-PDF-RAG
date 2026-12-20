@@ -77,10 +77,14 @@ def _parse_box(raw_box: Any, text: str) -> _OcrBox | None:
 
 
 def _vertical_overlap_ratio(a: _OcrBox, b: _OcrBox) -> float:
+    max_h = max(a.height, b.height)
+    min_h = min(a.height, b.height)
+    if max_h > 2.0 * min_h:
+        return 0.0
     overlap = min(a.y_max, b.y_max) - max(a.y_min, b.y_min)
     if overlap <= 0.0:
         return 0.0
-    return overlap / min(a.height, b.height)
+    return overlap / max_h
 
 
 def _group_boxes_into_lines(boxes: list[_OcrBox]) -> list[list[_OcrBox]]:
@@ -108,7 +112,7 @@ def _group_boxes_into_lines(boxes: list[_OcrBox]) -> list[list[_OcrBox]]:
 
 
 def _looks_like_table(boxes: list[_OcrBox], width: float) -> bool:
-    """Return True when OCR boxes align into a multi-column table/timetable."""
+    """Return True when OCR boxes align into >= 3 repeated column x-clusters."""
     if len(boxes) < 9 or width <= 0.0:
         return False
     lines = _group_boxes_into_lines(boxes)
@@ -117,7 +121,7 @@ def _looks_like_table(boxes: list[_OcrBox], width: float) -> bool:
         return False
 
     min_gap = 0.015 * width
-    table_like_lines = 0
+    table_lines: list[list[_OcrBox]] = []
     for line in multi_box_lines:
         if len(line) < 3:
             continue
@@ -127,9 +131,25 @@ def _looks_like_table(boxes: list[_OcrBox], width: float) -> bool:
             if next_box.x_min - prev_box.x_max >= min_gap
         )
         if gaps >= 2:
-            table_like_lines += 1
+            table_lines.append(line)
 
-    return table_like_lines >= 3 and (table_like_lines / len(multi_box_lines)) >= 0.3
+    if len(table_lines) < 3 or (len(table_lines) / len(multi_box_lines)) < 0.3:
+        return False
+
+    # Cluster box x_min positions across table-like rows to reject 2-column prose
+    # pages that occasionally have a split formula box.
+    cluster_tol = 0.03 * width
+    clusters: list[tuple[float, int]] = []
+    x_starts = sorted(box.x_min for line in table_lines for box in line)
+    for x_val in x_starts:
+        if clusters and abs(x_val - clusters[-1][0]) <= cluster_tol:
+            mean, count = clusters[-1]
+            clusters[-1] = ((mean * count + x_val) / (count + 1), count + 1)
+        else:
+            clusters.append((x_val, 1))
+
+    aligned_columns = [c for c in clusters if c[1] >= 3]
+    return len(aligned_columns) >= 3
 
 
 def _order_region_text(boxes: list[_OcrBox]) -> str:
@@ -256,33 +276,42 @@ def extract_text_from_result(
     if gutter_x is None:
         return _order_region_text(boxes)
 
-    # Prefer centered page elements (e.g., page numbers like "14" at page center) as spanning.
+    # Prefer centered page elements (e.g., page numbers like "14") only in top/bottom margins.
+    page_y_min = min(b.y_min for b in boxes)
+    page_y_max = max(b.y_max for b in boxes)
+    page_height = max(1.0, page_y_max - page_y_min)
+    top_margin_y = page_y_min + 0.12 * page_height
+    bottom_margin_y = page_y_max - 0.12 * page_height
+
     mid_page = origin + 0.50 * width
     spanning: list[_OcrBox] = []
     col_boxes: list[_OcrBox] = []
     for box in narrow_boxes:
         crosses_gutter = box.x_min < gutter_x < box.x_max
+        in_margin = box.y_center <= top_margin_y or box.y_center >= bottom_margin_y
         is_centered_header_or_footer = (
-            box.x_min < mid_page < box.x_max
+            in_margin
+            and box.x_min < mid_page < box.x_max
             and box.width <= 0.25 * width
         )
         if crosses_gutter or is_centered_header_or_footer:
             spanning.append(box)
         else:
             col_boxes.append(box)
-    span_boxes = sorted(wide_boxes + spanning, key=lambda b: (b.y_center, b.x_min))
 
+    span_lines = _group_boxes_into_lines(wide_boxes + spanning)
     sections: list[str] = []
     prev_y = -math.inf
-    for span in span_boxes:
-        band = [b for b in col_boxes if prev_y <= b.y_center < span.y_center]
+    for span_line in span_lines:
+        span_y = median(b.y_center for b in span_line)
+        band = [b for b in col_boxes if prev_y <= b.y_center < span_y]
         if band:
             left = [b for b in band if b.x_center < gutter_x]
             right = [b for b in band if b.x_center >= gutter_x]
             sections.append(_order_region_text(left))
             sections.append(_order_region_text(right))
-        sections.append(_order_region_text([span]))
-        prev_y = span.y_center
+        sections.append(_order_region_text(span_line))
+        prev_y = span_y
 
     tail = [b for b in col_boxes if b.y_center >= prev_y]
     if tail:
@@ -299,37 +328,39 @@ def ocr_pdf_pages(
     page_numbers: list[int],
     scale: float = 1.5,
     progress_cb: ProgressCallback | None = None,
+    max_dim: int = 2200,
 ) -> dict[int, str]:
-    """Render and OCR only the requested 1-indexed PDF pages."""
+    """Render and OCR only the requested 1-indexed PDF pages using PyMuPDF."""
     targets = sorted(set(page_numbers))
     if not targets:
         return {}
 
-    import pypdfium2 as pdfium
+    import pymupdf
 
     engine = _get_ocr_engine()
     extracted: dict[int, str] = {}
-    doc = pdfium.PdfDocument(str(pdf_path))
+    doc = pymupdf.open(str(pdf_path))
     try:
+        if doc.is_encrypted and not doc.authenticate(""):
+            raise ValueError(f"PDF is password-protected: {pdf_path.name}")
         total_pages = len(doc)
         valid_targets = [p for p in targets if 1 <= p <= total_pages]
         total = len(valid_targets)
         for idx, page_num in enumerate(valid_targets, start=1):
             page = doc[page_num - 1]
-            bitmap = None
-            try:
-                bitmap = page.render(scale=scale)
-                pil_image = bitmap.to_pil().convert("RGB")
-                image_array = np.asarray(pil_image)
-                result, _ = engine(image_array)
-                page_width = float(image_array.shape[1]) if image_array.ndim >= 2 else None
-                text = extract_text_from_result(result, page_width=page_width)
-                if text:
-                    extracted[page_num] = text
-            finally:
-                if bitmap is not None:
-                    bitmap.close()
-                page.close()
+            longest = max(page.rect.width, page.rect.height, 1.0)
+            eff_scale = min(scale, max_dim / longest)
+            pixmap = page.get_pixmap(matrix=pymupdf.Matrix(eff_scale, eff_scale), alpha=False)
+            image_array = np.frombuffer(pixmap.samples, dtype=np.uint8).reshape(
+                pixmap.height,
+                pixmap.width,
+                3,
+            )
+            result, _ = engine(image_array)
+            page_width = float(pixmap.width) if pixmap.width > 0 else None
+            text = extract_text_from_result(result, page_width=page_width)
+            if text:
+                extracted[page_num] = text
             if progress_cb is not None:
                 progress_cb(idx, total, page_num)
     finally:

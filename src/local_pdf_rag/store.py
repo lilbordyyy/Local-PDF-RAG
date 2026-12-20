@@ -7,8 +7,12 @@ import io
 import json
 import os
 import re
+import shutil
 import tempfile
+import threading
+import time
 import uuid
+from collections.abc import Callable
 from contextlib import contextmanager
 from dataclasses import asdict, dataclass
 from pathlib import Path
@@ -26,6 +30,10 @@ from local_pdf_rag.ingest import (
 )
 
 SAFE_ID_PATTERN = re.compile(r"^[A-Za-z0-9._-]+$")
+
+
+class EmbeddingModelMismatchError(RuntimeError):
+    """Raised when an existing store was built with a different embedding model."""
 
 
 class Embedder(Protocol):
@@ -57,6 +65,18 @@ def _make_safe_id(source: str) -> str:
     return f"{stem}_{digest}_{nonce}"
 
 
+def _replace_with_retry(src: Path, dst: Path, attempts: int = 5, delay: float = 0.05) -> None:
+    """Replace dst with src, retrying briefly on transient Windows PermissionError."""
+    for idx in range(attempts):
+        try:
+            os.replace(src, dst)
+            return
+        except PermissionError:
+            if idx + 1 >= attempts:
+                raise
+            time.sleep(delay)
+
+
 def _atomic_write_bytes(path: Path, data: bytes) -> None:
     """Atomically write bytes to path using a temp file in the same directory."""
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -65,10 +85,42 @@ def _atomic_write_bytes(path: Path, data: bytes) -> None:
     try:
         with os.fdopen(fd, "wb") as handle:
             handle.write(data)
-        os.replace(tmp_path, path)
+        _replace_with_retry(tmp_path, path)
     finally:
         if tmp_path.exists():
             tmp_path.unlink(missing_ok=True)
+
+
+def _atomic_copy_file(src: Path, dst: Path) -> None:
+    """Stream-copy src to dst atomically without buffering the entire file in RAM."""
+    dst.parent.mkdir(parents=True, exist_ok=True)
+    fd, tmp_name = tempfile.mkstemp(dir=str(dst.parent), suffix=".tmp")
+    tmp_path = Path(tmp_name)
+    try:
+        with open(src, "rb") as src_handle, os.fdopen(fd, "wb") as dst_handle:
+            shutil.copyfileobj(src_handle, dst_handle)
+        _replace_with_retry(tmp_path, dst)
+    finally:
+        if tmp_path.exists():
+            tmp_path.unlink(missing_ok=True)
+
+
+def _sha256_file(path: Path) -> str:
+    digest = hashlib.sha256()
+    with open(path, "rb") as handle:
+        for block in iter(lambda: handle.read(65536), b""):
+            digest.update(block)
+    return digest.hexdigest()
+
+
+def _chunk_sort_key(chunk: Chunk) -> tuple[int, int]:
+    """Sort chunks by numeric (page, chunk_index) so ::c2 precedes ::c10."""
+    suffix = chunk.chunk_id.rsplit("::c", 1)[-1]
+    try:
+        idx = int(suffix)
+    except ValueError:
+        idx = 0
+    return (chunk.page, idx)
 
 
 def _atomic_write_text(path: Path, text: str) -> None:
@@ -96,12 +148,15 @@ class SentenceTransformerEmbedder:
         self.model_name = model_name
         self.device = device
         self._model = None
+        self._lock = threading.Lock()
 
     def _get_model(self):
         if self._model is None:
-            from sentence_transformers import SentenceTransformer
+            with self._lock:
+                if self._model is None:
+                    from sentence_transformers import SentenceTransformer
 
-            self._model = SentenceTransformer(self.model_name, device=self.device)
+                    self._model = SentenceTransformer(self.model_name, device=self.device)
         return self._model
 
     def embed(self, texts: list[str]) -> np.ndarray:
@@ -136,6 +191,7 @@ class VectorStore:
         self.manifest_path = self.library_dir / "manifest.json"
         self.faiss_index_path = self.index_dir / "faiss.index"
         self.chunks_path = self.index_dir / "chunks.json"
+        self.meta_path = self.index_dir / "meta.json"
         self.lock_path = self.data_dir / ".store.lock"
         self.embedder: Embedder = embedder or SentenceTransformerEmbedder()
 
@@ -143,7 +199,7 @@ class VectorStore:
         self._index: faiss.IndexFlatIP | None = None
         self._chunks: list[Chunk] = []
         self._revision: int = 0
-        self._state_sig: tuple[tuple[int, int] | None, ...] = (None, None, None)
+        self._state_sig: tuple[tuple[int, int] | None, ...] = (None, None, None, None)
 
         self._load()
 
@@ -166,7 +222,15 @@ class VectorStore:
                 import msvcrt
 
                 lock_file.seek(0)
-                msvcrt.locking(lock_file.fileno(), msvcrt.LK_LOCK, 1)
+                deadline = time.monotonic() + 60.0
+                while True:
+                    try:
+                        msvcrt.locking(lock_file.fileno(), msvcrt.LK_NBLCK, 1)
+                        break
+                    except OSError:
+                        if time.monotonic() >= deadline:
+                            raise
+                        time.sleep(0.1)
                 try:
                     yield
                 finally:
@@ -217,7 +281,49 @@ class VectorStore:
             _file_sig(self.manifest_path),
             _file_sig(self.chunks_path),
             _file_sig(self.faiss_index_path),
+            _file_sig(self.meta_path),
         )
+
+    def _read_manifest_dict(self) -> dict[str, str]:
+        if not self.manifest_path.exists():
+            return {}
+        try:
+            raw_manifest = json.loads(self.manifest_path.read_text(encoding="utf-8"))
+        except (json.JSONDecodeError, OSError):
+            return {}
+        if not isinstance(raw_manifest, dict):
+            return {}
+        return {
+            str(k): str(v)
+            for k, v in raw_manifest.items()
+            if SAFE_ID_PATTERN.match(str(v)) and ".." not in str(v)
+        }
+
+    def _read_stored_embedding_model(self) -> str | None:
+        if not self.meta_path.exists():
+            return None
+        try:
+            raw = json.loads(self.meta_path.read_text(encoding="utf-8"))
+        except (json.JSONDecodeError, OSError):
+            return None
+        if not isinstance(raw, dict):
+            return None
+        value = raw.get("embedding_model")
+        return str(value) if value else None
+
+    def _check_embedding_model(self) -> None:
+        if not self._manifest:
+            return
+        expected_model = getattr(self.embedder, "model_name", None)
+        if not expected_model:
+            return
+        stored_model = self._read_stored_embedding_model()
+        if stored_model != expected_model:
+            raise EmbeddingModelMismatchError(
+                f"Existing library was indexed with '{stored_model or 'unknown (v1.x)'}', "
+                f"but active embedder is '{expected_model}'. "
+                "Re-index your PDFs (or remove data\\) before searching."
+            )
 
     def reload(self, force: bool = False) -> bool:
         """Reload store state from disk if manifest/chunks/index changed externally."""
@@ -229,33 +335,40 @@ class VectorStore:
 
     def _load(self) -> None:
         """Load persisted manifest, chunks metadata, and FAISS index safely."""
-        self._manifest = {}
+        self._manifest = self._read_manifest_dict()
         self._chunks = []
         self._index = None
-
-        if self.manifest_path.exists():
-            raw_manifest = json.loads(self.manifest_path.read_text(encoding="utf-8"))
-            if isinstance(raw_manifest, dict):
-                self._manifest = {
-                    str(k): str(v)
-                    for k, v in raw_manifest.items()
-                    if SAFE_ID_PATTERN.match(str(v)) and ".." not in str(v)
-                }
+        needs_rebuild = False
 
         if self.chunks_path.exists():
-            raw_chunks = json.loads(self.chunks_path.read_text(encoding="utf-8"))
-            self._chunks = [Chunk(**item) for item in raw_chunks]
+            try:
+                raw_chunks = json.loads(self.chunks_path.read_text(encoding="utf-8"))
+                self._chunks = [Chunk(**item) for item in raw_chunks]
+            except (json.JSONDecodeError, KeyError, TypeError, ValueError, OSError):
+                self._chunks = []
+                needs_rebuild = True
 
         if self.faiss_index_path.exists():
-            raw_bytes = self.faiss_index_path.read_bytes()
-            if raw_bytes:
-                buf = np.frombuffer(raw_bytes, dtype=np.uint8)
-                self._index = faiss.deserialize_index(buf)
+            try:
+                raw_bytes = self.faiss_index_path.read_bytes()
+                if raw_bytes:
+                    buf = np.frombuffer(raw_bytes, dtype=np.uint8)
+                    self._index = faiss.deserialize_index(buf)
+            except (ValueError, RuntimeError, OSError):
+                self._index = None
+                needs_rebuild = True
 
         if self._index is not None and len(self._chunks) != self._index.ntotal:
-            self._rebuild_index(self._manifest)
+            needs_rebuild = True
         elif self._index is None and self._manifest:
-            self._rebuild_index(self._manifest)
+            needs_rebuild = True
+
+        self._check_embedding_model()
+
+        if needs_rebuild:
+            with self._write_lock():
+                self._manifest = self._read_manifest_dict()
+                self._rebuild_index(self._manifest)
         else:
             self._revision += 1
 
@@ -305,6 +418,8 @@ class VectorStore:
             self._revision += 1
             if self.faiss_index_path.exists():
                 self.faiss_index_path.unlink()
+            if self.meta_path.exists():
+                self.meta_path.unlink()
             _atomic_write_text(self.chunks_path, "[]")
             return
 
@@ -318,6 +433,12 @@ class VectorStore:
             self.chunks_path,
             json.dumps([asdict(chunk) for chunk in all_chunks], indent=2),
         )
+        embed_model = getattr(self.embedder, "model_name", None)
+        if embed_model:
+            _atomic_write_text(
+                self.meta_path,
+                json.dumps({"embedding_model": str(embed_model)}, indent=2),
+            )
 
         self._index = index
         self._chunks = all_chunks
@@ -332,7 +453,10 @@ class VectorStore:
         self._manifest = dict(manifest)
         self._state_sig = self._current_state_sig()
 
-    def _load_existing_entry(self, source: str) -> tuple[list[Chunk], np.ndarray] | None:
+    def _load_existing_entry(
+        self,
+        source: str,
+    ) -> tuple[list[Chunk], np.ndarray, str | None] | None:
         safe_id = self._manifest.get(source)
         if not safe_id:
             return None
@@ -347,7 +471,8 @@ class VectorStore:
         vectors = _normalize_vectors(np.load(vec_path))
         if len(chunks) != vectors.shape[0]:
             return None
-        return chunks, vectors
+        raw_sha = meta.get("sha256")
+        return chunks, vectors, (str(raw_sha) if raw_sha else None)
 
     def _write_entry_and_commit(
         self,
@@ -355,6 +480,7 @@ class VectorStore:
         chunks: list[Chunk],
         vectors: np.ndarray,
         source_pdf_path: Path | None = None,
+        pdf_sha256: str | None = None,
     ) -> int:
         safe_id = _make_safe_id(source)
         meta_path = self._safe_library_path(safe_id, ".json")
@@ -364,23 +490,25 @@ class VectorStore:
             raise ValueError(f"Unsafe library identifier generated for: {source}")
 
         pages = sorted({chunk.page for chunk in chunks})
-        meta = {
+        meta: dict[str, object] = {
             "source": source,
             "pages": pages,
             "chunks": [asdict(chunk) for chunk in chunks],
         }
+        if pdf_sha256:
+            meta["sha256"] = pdf_sha256
 
         old_id = self._manifest.get(source)
         _atomic_write_text(meta_path, json.dumps(meta, indent=2))
         _save_npy_atomic(vec_path, vectors)
 
-        # Keep a local PDF copy so Vision mode can render retrieved pages on demand.
+        # Keep a streamed local PDF copy so Vision mode can render pages on demand.
         if source_pdf_path is not None and source_pdf_path.exists():
-            _atomic_write_bytes(stored_pdf_path, source_pdf_path.read_bytes())
+            _atomic_copy_file(source_pdf_path, stored_pdf_path)
         elif old_id is not None:
             old_pdf_path = self._safe_files_path(old_id, ".pdf")
             if old_pdf_path is not None and old_pdf_path.exists():
-                _atomic_write_bytes(stored_pdf_path, old_pdf_path.read_bytes())
+                _atomic_copy_file(old_pdf_path, stored_pdf_path)
 
         new_manifest = dict(self._manifest)
         new_manifest[source] = safe_id
@@ -403,6 +531,7 @@ class VectorStore:
         page_range: tuple[int, int] | None = None,
         ocr_scale: float = 1.5,
         ocr_progress_cb: ProgressCallback | None = None,
+        stage_cb: Callable[[str], None] | None = None,
     ) -> int:
         """Ingest a PDF file (or merge a page range into an existing entry)."""
         path = Path(pdf_path)
@@ -418,17 +547,26 @@ class VectorStore:
         if not new_chunks:
             return 0
 
-        if page_range is None:
-            return self.add_chunks(path.name, new_chunks, source_pdf_path=path)
+        new_sha256 = _sha256_file(path)
+        if stage_cb is not None:
+            stage_cb("Building embeddings & saving index...")
 
-        # Merge ranged pages into any existing entry instead of erasing prior chapters.
+        if page_range is None:
+            return self.add_chunks(
+                path.name,
+                new_chunks,
+                source_pdf_path=path,
+                pdf_sha256=new_sha256,
+            )
+
+        # Compute embeddings outside the write lock so Windows LK_NBLCK never stalls other tabs.
+        new_vectors = _normalize_vectors(self.embedder.embed([c.text for c in new_chunks]))
+        if new_vectors.shape[0] != len(new_chunks):
+            raise ValueError("Embedder returned a different number of vectors than chunks")
+
         with self._write_lock():
             self.reload()
             self._ensure_dirs()
-
-            new_vectors = _normalize_vectors(self.embedder.embed([c.text for c in new_chunks]))
-            if new_vectors.shape[0] != len(new_chunks):
-                raise ValueError("Embedder returned a different number of vectors than chunks")
 
             existing = self._load_existing_entry(path.name)
             if existing is None:
@@ -437,9 +575,16 @@ class VectorStore:
                     new_chunks,
                     new_vectors,
                     source_pdf_path=path,
+                    pdf_sha256=new_sha256,
                 )
 
-            old_chunks, old_vectors = existing
+            old_chunks, old_vectors, old_sha256 = existing
+            if old_sha256 and old_sha256 != new_sha256:
+                raise ValueError(
+                    f"Cannot merge page range into '{path.name}': the uploaded file differs "
+                    "from the existing indexed copy. Remove the old file or index all pages."
+                )
+
             kept_pairs = [
                 (chunk, old_vectors[idx])
                 for idx, chunk in enumerate(old_chunks)
@@ -448,7 +593,7 @@ class VectorStore:
             combined_pairs = kept_pairs + [
                 (chunk, new_vectors[idx]) for idx, chunk in enumerate(new_chunks)
             ]
-            combined_pairs.sort(key=lambda pair: (pair[0].page, pair[0].chunk_id))
+            combined_pairs.sort(key=lambda pair: _chunk_sort_key(pair[0]))
             merged_chunks = [pair[0] for pair in combined_pairs]
             merged_vectors = np.ascontiguousarray(
                 np.vstack([pair[1] for pair in combined_pairs]),
@@ -459,6 +604,7 @@ class VectorStore:
                 merged_chunks,
                 merged_vectors,
                 source_pdf_path=path,
+                pdf_sha256=new_sha256,
             )
             return len(new_chunks)
 
@@ -467,6 +613,7 @@ class VectorStore:
         source: str,
         chunks: list[Chunk],
         source_pdf_path: Path | None = None,
+        pdf_sha256: str | None = None,
     ) -> int:
         """Atomically add or replace all chunks for a single PDF source.
 
@@ -475,20 +622,20 @@ class VectorStore:
         if not chunks:
             return 0
 
+        texts = [chunk.text for chunk in chunks]
+        vectors = _normalize_vectors(self.embedder.embed(texts))
+        if vectors.shape[0] != len(chunks):
+            raise ValueError("Embedder returned a different number of vectors than chunks")
+
         with self._write_lock():
             self.reload()
             self._ensure_dirs()
-
-            texts = [chunk.text for chunk in chunks]
-            vectors = _normalize_vectors(self.embedder.embed(texts))
-            if vectors.shape[0] != len(chunks):
-                raise ValueError("Embedder returned a different number of vectors than chunks")
-
             return self._write_entry_and_commit(
                 source,
                 chunks,
                 vectors,
                 source_pdf_path=source_pdf_path,
+                pdf_sha256=pdf_sha256,
             )
 
     def delete_pdf(self, source: str) -> bool:

@@ -178,3 +178,30 @@ def test_extract_text_table_keeps_rows_together_without_column_split() -> None:
         "Mathematics WME0101 13/10/2025 14:00",
         "Physics WPH1301 17/10/2025 14:00",
     ]
+
+
+def test_two_column_prose_with_split_equation_is_not_mistaken_for_table() -> None:
+    sample = [
+        (_rect_box(50, 80, 140, 100), "Use", 0.99),
+        (_rect_box(165, 80, 320, 100), "F = ma", 0.99),
+        (_rect_box(580, 80, 860, 100), "Right para 1.", 0.99),
+        (_rect_box(50, 120, 180, 140), "where", 0.99),
+        (_rect_box(220, 120, 340, 140), "m = mass", 0.99),
+        (_rect_box(580, 120, 860, 140), "Right para 2.", 0.99),
+        (_rect_box(50, 160, 110, 180), "and", 0.99),
+        (_rect_box(195, 160, 340, 180), "a = accel", 0.99),
+        (_rect_box(580, 160, 860, 180), "Right para 3.", 0.99),
+    ]
+    result = extract_text_from_result(sample, page_width=1000.0)
+    assert result.index("Right para 1.") > result.index("a = accel")
+
+
+def test_tall_margin_box_does_not_collapse_normal_lines() -> None:
+    sample = [
+        (_rect_box(10, 50, 30, 220), "MARGIN", 0.99),
+        (_rect_box(60, 60, 300, 80), "Line one.", 0.99),
+        (_rect_box(60, 120, 300, 140), "Line two.", 0.99),
+        (_rect_box(60, 180, 300, 200), "Line three.", 0.99),
+    ]
+    result = extract_text_from_result(sample, page_width=400.0)
+    assert len(result.splitlines()) >= 3

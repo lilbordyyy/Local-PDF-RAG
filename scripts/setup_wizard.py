@@ -39,10 +39,11 @@ def prompt_for_tier(profiles: dict[str, HardwareProfile]) -> HardwareProfile:
     print("\nSelect your PC hardware tier:")
     for idx, key in enumerate(ordered_keys, start=1):
         profile = profiles[key]
+        vision_flag = "yes" if profile.vision else "no"
         print(
             f"  {idx}. {profile.label}\n"
             f"     Model: {profile.model} ({profile.approx_memory}), "
-            f"num_ctx={profile.num_ctx}, top_k={profile.top_k}"
+            f"vision={vision_flag}, num_ctx={profile.num_ctx}, top_k={profile.top_k}"
         )
 
     while True:
@@ -118,7 +119,7 @@ def main(argv: list[str] | None = None) -> int:
     profile = profiles[args.tier] if args.tier else prompt_for_tier(profiles)
 
     if not args.skip_sync:
-        code = run_command(["uv", "sync"])
+        code = run_command(["uv", "sync", "--frozen"])
         if code != 0:
             print(f"Error: 'uv sync' failed with exit code {code}.")
             return code
@@ -132,7 +133,7 @@ def main(argv: list[str] | None = None) -> int:
     saved_path = save_active_profile(profile, args.output_path)
     print(f"\nSaved hardware profile ({profile.id} / {profile.model}) to: {saved_path}")
     if not args.no_launch_hint:
-        print("Start the app with: uv run streamlit run app.py")
+        print("Start the app with: uv run streamlit run app.py --server.address 127.0.0.1")
     return 0
 
 

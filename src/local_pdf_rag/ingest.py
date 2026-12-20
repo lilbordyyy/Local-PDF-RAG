@@ -160,12 +160,24 @@ def extract_pages(
     return [(page_num, page_map[page_num]) for page_num in sorted(page_map)]
 
 
+_MD_TABLE_SEP = re.compile(r"^\s*\|?\s*:?-{3,}:?\s*\|")
+
+
+def _extract_table_header(text: str) -> str | None:
+    """Return the last active Markdown table header+separator block in text, if any."""
+    lines = text.splitlines()
+    for idx in range(len(lines) - 2, -1, -1):
+        if _MD_TABLE_SEP.match(lines[idx + 1]) and lines[idx].strip().startswith("|"):
+            return f"{lines[idx].strip()}\n{lines[idx + 1].strip()}"
+    return None
+
+
 def chunk_text(
     text: str,
     chunk_size: int = DEFAULT_CHUNK_SIZE,
     overlap: int = DEFAULT_CHUNK_OVERLAP,
 ) -> list[str]:
-    """Split text into overlapping chunks, preferring paragraph, line, then space boundaries."""
+    """Split text into overlapping chunks, keeping paragraphs and table headers intact."""
     if chunk_size <= 0:
         raise ValueError("chunk_size must be greater than 0")
     if overlap < 0 or overlap >= chunk_size:
@@ -180,11 +192,20 @@ def chunk_text(
     chunks: list[str] = []
     length = len(cleaned)
     min_step = max(1, chunk_size - overlap)
+    active_header: str | None = None
     start = 0
     while start < length:
-        end = min(start + chunk_size, length)
+        prefix = ""
+        if active_header and cleaned[start:].lstrip().startswith("|"):
+            preview_lines = cleaned[start : start + 240].splitlines()[:2]
+            has_sep = any(_MD_TABLE_SEP.match(line) for line in preview_lines)
+            if not has_sep and len(active_header) + 2 < chunk_size:
+                prefix = active_header + "\n"
+
+        budget = max(1, chunk_size - len(prefix))
+        end = min(start + budget, length)
         if end < length:
-            midpoint = start + (chunk_size // 2)
+            midpoint = start + (budget // 2)
             split_at = cleaned.rfind("\n\n", midpoint, end)
             if split_at == -1:
                 split_at = cleaned.rfind("\n", midpoint, end)
@@ -193,14 +214,21 @@ def chunk_text(
             if split_at > start:
                 end = split_at
 
-        piece = cleaned[start:end].strip()
-        if piece:
+        body = cleaned[start:end].strip()
+        if body:
+            piece = (prefix + body) if prefix else body
             chunks.append(piece)
+            found_header = _extract_table_header(piece)
+            if found_header:
+                active_header = found_header
 
         if end >= length:
             break
 
-        next_start = min(end, max(end - overlap, start + min_step))
+        if overlap >= chunk_size // 2:
+            next_start = min(end, max(end - overlap, start + min_step))
+        else:
+            next_start = max(start + 1, end - overlap)
         if (
             next_start < length
             and cleaned[next_start] not in " \n"

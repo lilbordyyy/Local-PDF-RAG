@@ -72,3 +72,16 @@ def test_render_page_png_bytes_and_collect_from_store(tmp_path: Path) -> None:
     assert store.delete_pdf("exam_notes.pdf") is True
     assert store.get_pdf_path("exam_notes.pdf") is None
     assert not stored_path.exists()
+
+
+def test_should_use_vision_word_boundaries_urls_and_compact_tables() -> None:
+    plain = [_result("See https://example.com/abcdefghijklmnopqrstuvwxyz for details.")]
+    compact_table = [_result("|A|B|\n|---|---|\n|1|2|")]
+
+    assert should_use_vision("Summarize this paragraph", plain, mode="auto") is False
+    assert (
+        should_use_vision("Is the equilibrium unstable or suitable?", plain, mode="auto")
+        is False
+    )
+    assert should_use_vision("Explain config settings", plain, mode="auto") is False
+    assert should_use_vision("Read the value", compact_table, mode="auto") is True

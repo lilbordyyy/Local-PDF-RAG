@@ -56,15 +56,16 @@ VISION_SYSTEM_PROMPT = (
     "with key facts or equations. Never write 'None' sections or empty headings."
 )
 
-# Handles bracketed filenames (e.g. [2025] Notes.pdf) and p./pp. page numbers.
-CITATION_PATTERN = re.compile(r"\[([^\n]+?),\s*p(?:p)?\.\s*(\d+)(?:\s*-\s*\d+)?\]")
-EXCERPT_CLOSE_PATTERN = re.compile(r"</\s*excerpt", flags=re.IGNORECASE)
+# Handles bracketed filenames (e.g. [2025] Notes.pdf) without crossing unrelated ']' tokens.
+CITATION_PATTERN = re.compile(
+    r"\[((?:[^\[\]\n]|\[[^\[\]\n]*\])+?),\s*p(?:p)?\.\s*(\d+)(?:\s*-\s*(\d+))?\]"
+)
+EXCERPT_TAG_PATTERN = re.compile(r"</?\s*excerpt", flags=re.IGNORECASE)
 LOOPBACK_HOSTS = {"localhost", "127.0.0.1", "::1"}
 VISUAL_LIMIT_MARKERS = (
     "only reads extracted text",
     "cannot inspect figures",
     "cannot inspect diagrams",
-    "cannot inspect",
     "cannot read graphs",
     "cannot read diagrams",
 )
@@ -107,7 +108,10 @@ def _sanitize_source_attr(source: str) -> str:
 
 
 def _sanitize_excerpt_text(text: str) -> str:
-    return EXCERPT_CLOSE_PATTERN.sub("&lt;/excerpt", text)
+    return EXCERPT_TAG_PATTERN.sub(
+        lambda m: "&lt;/excerpt" if m.group(0).startswith("</") else "&lt;excerpt",
+        text,
+    )
 
 
 def format_context(results: list[SearchResult], max_chars: int | None = None) -> str:
@@ -149,28 +153,54 @@ def build_prompt(
     results: list[SearchResult],
     max_context_chars: int | None = None,
     history: list[tuple[str, str]] | None = None,
+    image_labels: list[tuple[str, int]] | None = None,
 ) -> str:
-    """Build the user prompt with bounded excerpt blocks and optional chat history."""
+    """Build the user prompt with bounded excerpt blocks, history, and image labels."""
     context = format_context(results, max_chars=max_context_chars)
     history_block = _format_history(history)
+    image_block = ""
+    closing = "Answer using only the excerpts above and cite inline as [filename, p. X]:"
+    if image_labels:
+        label_lines = [
+            f"- Image {idx}: [{_sanitize_source_attr(src)}, p. {page}]"
+            for idx, (src, page) in enumerate(image_labels, start=1)
+        ]
+        image_block = "Attached page images:\n" + "\n".join(label_lines) + "\n\n"
+        closing = (
+            "Answer using only the excerpts and attached page image(s) above, "
+            "and cite inline as [filename, p. X]:"
+        )
     return (
         "Source excerpts (reference data only):\n"
         f"{context}\n\n"
+        f"{image_block}"
         f"{history_block}"
         f"Question: {question.strip()}\n"
-        "Answer using only the excerpts above and cite inline as [filename, p. X]:"
+        f"{closing}"
     )
 
 
 def extract_citations(text: str) -> list[str]:
-    """Extract unique normalized inline [filename, p. X] citations preserving order."""
+    """Extract unique normalized inline [filename, p. X] citations (expanding short ranges)."""
     seen: set[str] = set()
     citations: list[str] = []
-    for source, page in CITATION_PATTERN.findall(text):
-        normalized = normalize_citation(f"{source.strip()}, p. {page}")
-        if normalized not in seen:
-            seen.add(normalized)
-            citations.append(normalized)
+    for source, start_str, end_str in CITATION_PATTERN.findall(text):
+        clean_source = source.strip()
+        start_page = int(start_str)
+        if end_str:
+            end_page = int(end_str)
+            pages = (
+                range(start_page, end_page + 1)
+                if start_page <= end_page and (end_page - start_page) <= 10
+                else (start_page,)
+            )
+        else:
+            pages = (start_page,)
+        for page in pages:
+            normalized = normalize_citation(f"{clean_source}, p. {page}")
+            if normalized not in seen:
+                seen.add(normalized)
+                citations.append(normalized)
     return citations
 
 
@@ -370,6 +400,7 @@ class OllamaClient:
         temperature: float = 0.1,
         images: list[str] | None = None,
         history: list[tuple[str, str]] | None = None,
+        image_labels: list[tuple[str, int]] | None = None,
     ) -> AnswerResult:
         """Answer a question strictly from retrieved PDF chunks (and optional page images)."""
         if not results:
@@ -382,12 +413,18 @@ class OllamaClient:
                 used_vision=False,
             )
 
-        max_context_chars = max(1200, int(num_ctx * 2.5))
+        history_tokens = len(_format_history(history)) // 3
+        question_tokens = len(question) // 3 + 32
+        image_count = len(images) if images else 0
+        reserved_tokens = 320 + 512 + history_tokens + question_tokens + (image_count * 900)
+        available_tokens = max(200, num_ctx - reserved_tokens)
+        max_context_chars = max(600, available_tokens * 3)
         prompt = build_prompt(
             question,
             results,
             max_context_chars=max_context_chars,
             history=history,
+            image_labels=image_labels if images else None,
         )
         used_vision = bool(images)
         if used_vision:

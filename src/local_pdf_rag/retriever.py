@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import math
 import re
+import threading
 from typing import Literal, Protocol
 
 from rank_bm25 import BM25Okapi
@@ -74,12 +75,15 @@ class CrossEncoderReranker:
         self.model_name = model_name
         self.device = device
         self._model = None
+        self._lock = threading.Lock()
 
     def _get_model(self):
         if self._model is None:
-            from sentence_transformers import CrossEncoder
+            with self._lock:
+                if self._model is None:
+                    from sentence_transformers import CrossEncoder
 
-            self._model = CrossEncoder(self.model_name, device=self.device)
+                    self._model = CrossEncoder(self.model_name, device=self.device)
         return self._model
 
     def score(self, query: str, texts: list[str]) -> list[float]:
@@ -105,6 +109,7 @@ class HybridRetriever:
         self.store = store
         self.rrf_k = rrf_k
         self.reranker = reranker
+        self.last_rerank_error: str | None = None
         self._cached_revision: int = -1
         self._bm25: _LuceneBM25 | None = None
         self._bm25_chunks: tuple[Chunk, ...] = ()
@@ -121,6 +126,9 @@ class HybridRetriever:
             self._bm25 = None
             return
         corpus = [tokenize(chunk.text, remove_stopwords=True) for chunk in chunks]
+        if sum(len(doc) for doc in corpus) == 0:
+            self._bm25 = None
+            return
         self._bm25 = _LuceneBM25(corpus)
 
     def _bm25_rank(
@@ -214,11 +222,16 @@ class HybridRetriever:
         top_k: int,
         enabled: bool,
     ) -> list[SearchResult]:
+        self.last_rerank_error = None
         if not enabled or self.reranker is None or len(candidates) <= 1:
             return candidates[:top_k]
-        scores = self.reranker.score(query, [item.chunk.text for item in candidates])
-        if len(scores) != len(candidates):
-            raise ValueError("Reranker returned a different number of scores than candidates")
+        try:
+            scores = self.reranker.score(query, [item.chunk.text for item in candidates])
+            if len(scores) != len(candidates):
+                raise ValueError("Reranker returned a different number of scores than candidates")
+        except Exception as exc:
+            self.last_rerank_error = str(exc)
+            return candidates[:top_k]
         scored = [
             (float(r_score), item.score, item.chunk.chunk_id, item.chunk)
             for item, r_score in zip(candidates, scores, strict=False)
