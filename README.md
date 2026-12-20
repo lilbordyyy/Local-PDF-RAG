@@ -1,6 +1,6 @@
-# local-pdf-rag
+# Local-PDF-RAG
 
-[![CI](https://github.com/lilbordyyy/local-pdf-rag/actions/workflows/ci.yml/badge.svg)](https://github.com/lilbordyyy/local-pdf-rag/actions/workflows/ci.yml)
+[![CI](https://github.com/lilbordyyy/Local-PDF-RAG/actions/workflows/ci.yml/badge.svg)](https://github.com/lilbordyyy/Local-PDF-RAG/actions/workflows/ci.yml)
 
 A local, offline PDF question-answering tool with exact `[filename, p. X]` page citations. No cloud APIs or API keys required.
 
