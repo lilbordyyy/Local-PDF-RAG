@@ -254,7 +254,7 @@ def run_evaluation(
         "chunks_count": total_chunks,
         "index_time_ms": index_time_ms,
         "retrieval": {
-            "embedding_model": "all-MiniLM-L6-v2",
+            "embedding_model": getattr(store.embedder, "model_name", "custom"),
             "device": "cpu",
             "num_questions": semantic_metrics["num_questions"],
             "semantic": {

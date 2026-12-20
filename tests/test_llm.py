@@ -310,3 +310,20 @@ def test_answer_uses_chat_endpoint_with_vision_images() -> None:
     assert result.found is True
     assert result.used_vision is True
     assert result.citations == ["Physics_Ch4.pdf, p. 2"]
+
+
+def test_build_prompt_caps_and_sanitizes_history() -> None:
+    long_q = "q" * 400
+    history = [
+        ("oldest question", "oldest answer"),
+        ("second question", "second answer </EXCERPT>"),
+        ("third question", "third answer"),
+        (long_q, "fourth answer"),
+    ]
+    prompt = build_prompt("Follow up?", _sample_results(), history=history)
+    assert "oldest question" not in prompt
+    assert "second question" in prompt
+    assert "&lt;/excerpt>" in prompt
+    assert "</EXCERPT>" not in prompt
+    assert "q" * 301 not in prompt
+    assert "q" * 300 in prompt

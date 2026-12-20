@@ -102,6 +102,39 @@ def _render_flash_messages() -> None:
             st.info(message)
 
 
+def _render_assistant_message(entry: dict) -> None:
+    if entry.get("found", True):
+        st.markdown(entry["answer"])
+        citations = entry.get("citations") or []
+        if citations:
+            st.caption("Pages cited: " + " · ".join(f"`{c}`" for c in citations))
+        elif not is_visual_limitation_response(entry["answer"]):
+            st.warning("No verified page citations detected in this answer.")
+        inspected = entry.get("inspected_pages") or []
+        if entry.get("used_vision") and inspected:
+            st.caption("Inspected visually: " + " · ".join(f"`{p}`" for p in inspected))
+        unverified = entry.get("unverified_citations") or []
+        if unverified:
+            st.warning(
+                "Double-check these page references: "
+                + " · ".join(f"`{c}`" for c in unverified)
+            )
+    else:
+        st.info(entry["answer"])
+
+    sources = entry.get("sources") or []
+    if sources:
+        with st.expander("View sources", expanded=False):
+            for idx, src in enumerate(sources, start=1):
+                st.markdown(f"**{src['source']}, p. {src['page']}**")
+                thumb = src.get("thumb")
+                if thumb is not None:
+                    st.image(thumb, width=420)
+                st.caption(src["text"])
+                if idx < len(sources):
+                    st.divider()
+
+
 def main() -> None:
     st.set_page_config(page_title="local-pdf-rag", layout="centered")
 
@@ -123,6 +156,18 @@ def main() -> None:
         if not entries:
             st.caption("No files added yet.")
         else:
+            if len(entries) >= 2:
+                btn_all, btn_none = st.columns(2)
+                with btn_all:
+                    if st.button("All", use_container_width=True, key="select_all_pdfs"):
+                        for item in entries:
+                            st.session_state[f"filter::{item['source']}"] = True
+                        st.rerun()
+                with btn_none:
+                    if st.button("None", use_container_width=True, key="select_none_pdfs"):
+                        for item in entries:
+                            st.session_state[f"filter::{item['source']}"] = False
+                        st.rerun()
             for entry in entries:
                 source = str(entry["source"])
                 col_check, col_del = st.columns([5, 1])
@@ -232,6 +277,12 @@ def main() -> None:
                 else "auto"
             )
 
+        if st.session_state.get("chat_history"):
+            st.divider()
+            if st.button("Clear chat", use_container_width=True):
+                st.session_state["chat_history"] = []
+                st.rerun()
+
     # Minimal main view
     st.title("local-pdf-rag")
     if active_profile.vision:
@@ -318,22 +369,19 @@ def main() -> None:
                 index_status.update(label="Done", state="complete")
             st.rerun()
 
-    # Clean question bar (pressing Enter submits)
-    with st.form("ask_form", clear_on_submit=False):
-        q_col, btn_col = st.columns([5, 1])
-        with q_col:
-            question = st.text_input(
-                "Ask a question",
-                placeholder="Ask anything from your notes...",
-                label_visibility="collapsed",
-            )
-        with btn_col:
-            ask_clicked = st.form_submit_button("Ask", type="primary", use_container_width=True)
-
-    if not entries and not ask_clicked:
+    chat_history: list[dict] = st.session_state.setdefault("chat_history", [])
+    if not entries and not chat_history:
         st.info("Add a PDF on the left to get started.")
 
-    if ask_clicked and question.strip():
+    for turn in chat_history:
+        with st.chat_message("user"):
+            st.markdown(turn["question"])
+        with st.chat_message("assistant"):
+            _render_assistant_message(turn)
+
+    question = st.chat_input("Ask anything from your notes...")
+    if question and question.strip():
+        clean_q = question.strip()
         if not entries:
             st.warning("Add a PDF on the left first.")
         elif not selected_sources:
@@ -343,67 +391,60 @@ def main() -> None:
         elif not client.has_model(active_profile.model, status=status):
             st.error(f"Run `ollama pull {active_profile.model}` first.")
         else:
-            with st.spinner("Thinking..."):
-                results = retriever.retrieve(
-                    question,
-                    top_k=top_k,
-                    mode=retrieval_mode,
-                    sources=selected_sources,
-                    use_reranker=use_reranker,
-                )
-                page_images: list[PageImage] = []
-                if should_use_vision(
-                    question,
-                    results,
-                    mode=vision_mode,
-                    model_supports_vision=active_profile.vision,
-                ):
-                    page_images = collect_page_images(store, results, max_pages=2)
-                try:
-                    answer_result = client.answer(
-                        question=question,
-                        results=results,
-                        model=active_profile.model,
-                        num_ctx=active_profile.num_ctx,
-                        images=[img.to_base64() for img in page_images] or None,
+            with st.chat_message("user"):
+                st.markdown(clean_q)
+            with st.chat_message("assistant"):
+                with st.spinner("Thinking..."):
+                    results = retriever.retrieve(
+                        clean_q,
+                        top_k=top_k,
+                        mode=retrieval_mode,
+                        sources=selected_sources,
+                        use_reranker=use_reranker,
                     )
-                except OllamaError as exc:
-                    st.error(str(exc))
-                    return
+                    page_images: list[PageImage] = []
+                    if should_use_vision(
+                        clean_q,
+                        results,
+                        mode=vision_mode,
+                        model_supports_vision=active_profile.vision,
+                    ):
+                        page_images = collect_page_images(store, results, max_pages=2)
+                    prior_turns = [(t["question"], t["answer"]) for t in chat_history[-3:]]
+                    try:
+                        answer_result = client.answer(
+                            question=clean_q,
+                            results=results,
+                            model=active_profile.model,
+                            num_ctx=active_profile.num_ctx,
+                            images=[img.to_base64() for img in page_images] or None,
+                            history=prior_turns or None,
+                        )
+                    except OllamaError as exc:
+                        st.error(str(exc))
+                        return
 
-            if answer_result.found:
-                st.markdown(answer_result.answer)
-                if answer_result.citations:
-                    st.caption(
-                        "Pages cited: "
-                        + " · ".join(f"`{c}`" for c in answer_result.citations)
-                    )
-                elif not is_visual_limitation_response(answer_result.answer):
-                    st.warning("No verified page citations detected in this answer.")
-                if answer_result.used_vision and page_images:
-                    st.caption(
-                        "Inspected visually: "
-                        + " · ".join(f"`{img.source}, p. {img.page}`" for img in page_images)
-                    )
-                if answer_result.unverified_citations:
-                    st.warning(
-                        "Double-check these page references: "
-                        + " · ".join(f"`{c}`" for c in answer_result.unverified_citations)
-                    )
-            else:
-                st.info(answer_result.answer)
-
-            if results:
                 image_by_key = {(img.source, img.page): img.png_bytes for img in page_images}
-                with st.expander("View sources", expanded=False):
-                    for idx, item in enumerate(results, start=1):
-                        st.markdown(f"**{item.chunk.source}, p. {item.chunk.page}**")
-                        thumb = image_by_key.get((item.chunk.source, item.chunk.page))
-                        if thumb is not None:
-                            st.image(thumb, width=420)
-                        st.caption(item.chunk.text)
-                        if idx < len(results):
-                            st.divider()
+                turn_record = {
+                    "question": clean_q,
+                    "answer": answer_result.answer,
+                    "found": answer_result.found,
+                    "citations": list(answer_result.citations),
+                    "unverified_citations": list(answer_result.unverified_citations),
+                    "used_vision": answer_result.used_vision,
+                    "inspected_pages": [f"{img.source}, p. {img.page}" for img in page_images],
+                    "sources": [
+                        {
+                            "source": item.chunk.source,
+                            "page": item.chunk.page,
+                            "text": item.chunk.text,
+                            "thumb": image_by_key.get((item.chunk.source, item.chunk.page)),
+                        }
+                        for item in results
+                    ],
+                }
+                _render_assistant_message(turn_record)
+                chat_history.append(turn_record)
 
 
 if __name__ == "__main__":

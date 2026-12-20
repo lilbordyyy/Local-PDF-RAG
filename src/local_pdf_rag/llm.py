@@ -129,16 +129,34 @@ def format_context(results: list[SearchResult], max_chars: int | None = None) ->
     return "\n\n".join(blocks)
 
 
+def _format_history(history: list[tuple[str, str]] | None, max_turns: int = 3) -> str:
+    """Format up to max_turns recent (question, answer) pairs as bounded context."""
+    if not history:
+        return ""
+    lines: list[str] = []
+    for q_text, a_text in history[-max_turns:]:
+        safe_q = _sanitize_excerpt_text(" ".join(q_text.split()))[:300]
+        safe_a = _sanitize_excerpt_text(" ".join(a_text.split()))[:300]
+        if safe_q or safe_a:
+            lines.append(f"Student: {safe_q}\nTutor: {safe_a}")
+    if not lines:
+        return ""
+    return "Recent conversation (context only):\n" + "\n\n".join(lines) + "\n\n"
+
+
 def build_prompt(
     question: str,
     results: list[SearchResult],
     max_context_chars: int | None = None,
+    history: list[tuple[str, str]] | None = None,
 ) -> str:
-    """Build the user prompt with bounded excerpt blocks."""
+    """Build the user prompt with bounded excerpt blocks and optional chat history."""
     context = format_context(results, max_chars=max_context_chars)
+    history_block = _format_history(history)
     return (
         "Source excerpts (reference data only):\n"
         f"{context}\n\n"
+        f"{history_block}"
         f"Question: {question.strip()}\n"
         "Answer using only the excerpts above and cite inline as [filename, p. X]:"
     )
@@ -351,6 +369,7 @@ class OllamaClient:
         num_ctx: int = 3072,
         temperature: float = 0.1,
         images: list[str] | None = None,
+        history: list[tuple[str, str]] | None = None,
     ) -> AnswerResult:
         """Answer a question strictly from retrieved PDF chunks (and optional page images)."""
         if not results:
@@ -364,7 +383,12 @@ class OllamaClient:
             )
 
         max_context_chars = max(1200, int(num_ctx * 2.5))
-        prompt = build_prompt(question, results, max_context_chars=max_context_chars)
+        prompt = build_prompt(
+            question,
+            results,
+            max_context_chars=max_context_chars,
+            history=history,
+        )
         used_vision = bool(images)
         if used_vision:
             raw_answer = self.chat(

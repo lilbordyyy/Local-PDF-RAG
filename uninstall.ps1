@@ -108,11 +108,19 @@ else {
     }
 }
 
-# 3. Cached Hugging Face embedding model (~90 MB)
-$HfModelDir = Join-Path $env:USERPROFILE '.cache\huggingface\hub\models--sentence-transformers--all-MiniLM-L6-v2'
-if (Test-Path -LiteralPath $HfModelDir) {
-    if (Confirm-Action -Prompt "Remove cached embedding model (all-MiniLM-L6-v2, ~90 MB)?") {
-        Remove-SafePath -Path $HfModelDir -Label 'cached embedding model'
+# 3. Cached Hugging Face retrieval models
+$HfHubDir = Join-Path $env:USERPROFILE '.cache\huggingface\hub'
+$HfModels = @(
+    @{ Dir = 'models--BAAI--bge-small-en-v1.5'; Label = 'BAAI/bge-small-en-v1.5 embedder (~130 MB)' },
+    @{ Dir = 'models--cross-encoder--ms-marco-MiniLM-L-6-v2'; Label = 'ms-marco-MiniLM-L-6-v2 reranker (~90 MB)' },
+    @{ Dir = 'models--sentence-transformers--all-MiniLM-L6-v2'; Label = 'legacy all-MiniLM-L6-v2 embedder (~90 MB)' }
+)
+foreach ($Item in $HfModels) {
+    $TargetDir = Join-Path $HfHubDir $Item.Dir
+    if (Test-Path -LiteralPath $TargetDir) {
+        if (Confirm-Action -Prompt "Remove cached $($Item.Label)?") {
+            Remove-SafePath -Path $TargetDir -Label $Item.Label
+        }
     }
 }
 
