@@ -122,16 +122,19 @@ def verify_citations(
 
 
 def _is_not_found(text: str) -> bool:
-    """Return True only when the response has no citations and is purely a refusal."""
+    """Return True when the response is purely a refusal (even with a trailing citation)."""
     stripped = text.strip()
     if not stripped:
         return True
+    lowered = stripped.lower()
+    target = NOT_FOUND_MESSAGE.lower().rstrip(".")
+    # Models occasionally append a citation right after NOT_FOUND_MESSAGE.
+    without_citations = CITATION_PATTERN.sub("", stripped).strip()
+    if without_citations.lower().rstrip(".") == target:
+        return True
     if extract_citations(stripped):
         return False
-    lowered = stripped.lower().rstrip(".")
-    target = NOT_FOUND_MESSAGE.lower().rstrip(".")
-    if lowered == target:
-        return True
+    lowered = lowered.rstrip(".")
     if len(stripped) <= 140:
         phrases = (
             "do not contain enough information",
