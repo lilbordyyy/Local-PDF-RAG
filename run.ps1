@@ -3,11 +3,14 @@
     Launcher script for local-pdf-rag on Windows.
 .DESCRIPTION
     Checks uv and .venv, verifies Ollama connectivity (starts 'ollama serve'
-    in the background if installed and not running, stopping it on exit if
-    this launcher started it), and launches Streamlit bound to 127.0.0.1.
+    in the background if installed and not running), launches Streamlit bound
+    to 127.0.0.1, and stops both Streamlit and Ollama on exit (pass
+    -KeepOllama to leave Ollama running).
 #>
 [CmdletBinding()]
-param()
+param(
+    [switch]$KeepOllama
+)
 
 $ErrorActionPreference = 'Stop'
 $env:PYTHONUTF8 = '1'
@@ -132,7 +135,7 @@ try {
 
     # Prevent PS 5.1 from treating native stderr warnings as terminating errors.
     $ErrorActionPreference = 'Continue'
-    Write-Host "Launching Streamlit at http://127.0.0.1:8501 (Ctrl+C to stop)..." -ForegroundColor Cyan
+    Write-Host "Launching Streamlit at http://127.0.0.1:8501 (Ctrl+C to stop Streamlit and Ollama)..." -ForegroundColor Cyan
     & uv run --no-sync streamlit run app.py --server.address 127.0.0.1
     $ExitCode = $LASTEXITCODE
 }
@@ -146,6 +149,20 @@ finally {
         catch {
             Stop-Process -Id $OllamaProc.Id -Force -ErrorAction SilentlyContinue
         }
+    }
+    if (-not $KeepOllama) {
+        $Remaining = @(Get-Process -Name 'ollama', 'ollama app' -ErrorAction SilentlyContinue)
+        foreach ($Proc in $Remaining) {
+            try {
+                & taskkill /PID $Proc.Id /T /F 2>$null | Out-Null
+            }
+            catch {}
+            try {
+                Stop-Process -Id $Proc.Id -Force -ErrorAction SilentlyContinue
+            }
+            catch {}
+        }
+        Write-Host "Stopped Streamlit and Ollama." -ForegroundColor Cyan
     }
 }
 

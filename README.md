@@ -43,7 +43,7 @@ powershell -ExecutionPolicy Bypass -File .\install.ps1
 powershell -ExecutionPolicy Bypass -File .\run.ps1
 ```
 
-`install.ps1` checks for `uv` and `Ollama` (offers to install missing tools via `winget`, refreshes the session `PATH`, or pass `-AutoInstall`), runs `uv sync --frozen`, asks for your PC tier (`1` Minimum / `2` Recommended / `3` Best), pulls the matching model, and saves `config/hardware_profile.json`. `run.ps1` checks Ollama (starts it in the background if stopped) and launches Streamlit.
+`install.ps1` checks for `uv` and `Ollama` (offers to install missing tools via `winget`, refreshes the session `PATH`, or pass `-AutoInstall`), runs `uv sync --frozen`, asks for your PC tier (`1` Minimum / `2` Recommended / `3` Best), pulls the matching model, and saves `config/hardware_profile.json`. `run.ps1` checks Ollama (starts it in the background if stopped) and launches Streamlit. Pressing `Ctrl+C` in that window stops both Streamlit and Ollama (pass `-KeepOllama` to leave Ollama running).
 
 The first time you index a PDF, `BAAI/bge-small-en-v1.5` (~130 MB) is downloaded once from Hugging Face and cached locally. The first time you ask a question with smart reranking enabled, `cross-encoder/ms-marco-MiniLM-L-6-v2` (~90 MB) is cached the same way. After that, indexing and search run offline. Scanned pages use table-aware local OCR; on Recommended and Best presets, Ollama Vision inspects up to 2 retrieved page images directly for graphs, diagrams, and tables.
 
