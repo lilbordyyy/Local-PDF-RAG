@@ -137,6 +137,8 @@ Run the interactive uninstaller to choose what to remove (indexed PDFs, `.venv`,
 powershell -ExecutionPolicy Bypass -File .\uninstall.ps1
 ```
 
+Built with Google Antigravity; reviewed, tested, and verified on real files.
+
 ## License
 
 MIT (`lilbordyyy`).
