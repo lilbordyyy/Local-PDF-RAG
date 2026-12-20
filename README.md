@@ -6,7 +6,7 @@ A local, offline PDF question-answering tool with exact `[filename, p. X]` page 
 
 ## Status
 
-Version `2.0.0` is ready to use on Windows, Linux, and macOS. It reads text, Markdown tables, and scanned PDFs locally, combines `BAAI/bge-small-en-v1.5`, Lucene BM25, and a CPU cross-encoder reranker, and answers in a multi-turn chat UI through Ollama (with Vision page reading on `4 GB+` presets).
+Version `2.0.1` is ready to use on Windows, Linux, and macOS. It reads text, Markdown tables, and scanned PDFs locally, combines `BAAI/bge-small-en-v1.5`, Lucene BM25, and a CPU cross-encoder reranker, and answers in a multi-turn chat UI through Ollama (with Vision page reading on `4 GB+` presets).
 
 ## Architecture
 

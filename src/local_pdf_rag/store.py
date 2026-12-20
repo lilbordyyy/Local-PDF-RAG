@@ -123,6 +123,11 @@ def _chunk_sort_key(chunk: Chunk) -> tuple[int, int]:
     return (chunk.page, idx)
 
 
+def _embed_text(chunk: Chunk) -> str:
+    """Include PDF filename stem in embedding text without mutating displayed chunk.text."""
+    return f"{Path(chunk.source).stem}: {chunk.text}"
+
+
 def _atomic_write_text(path: Path, text: str) -> None:
     _atomic_write_bytes(path, text.encode("utf-8"))
 
@@ -560,7 +565,7 @@ class VectorStore:
             )
 
         # Compute embeddings outside the write lock so Windows LK_NBLCK never stalls other tabs.
-        new_vectors = _normalize_vectors(self.embedder.embed([c.text for c in new_chunks]))
+        new_vectors = _normalize_vectors(self.embedder.embed([_embed_text(c) for c in new_chunks]))
         if new_vectors.shape[0] != len(new_chunks):
             raise ValueError("Embedder returned a different number of vectors than chunks")
 
@@ -622,7 +627,7 @@ class VectorStore:
         if not chunks:
             return 0
 
-        texts = [chunk.text for chunk in chunks]
+        texts = [_embed_text(chunk) for chunk in chunks]
         vectors = _normalize_vectors(self.embedder.embed(texts))
         if vectors.shape[0] != len(chunks):
             raise ValueError("Embedder returned a different number of vectors than chunks")

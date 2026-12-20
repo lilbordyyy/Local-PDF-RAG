@@ -167,3 +167,16 @@ def test_reranker_failure_falls_back_gracefully(tmp_path: Path) -> None:
     assert len(results) == 2
     assert retriever.last_rerank_error is not None
     assert "offline" in retriever.last_rerank_error
+
+
+def test_retriever_matches_pdf_filename_terms(tmp_path: Path) -> None:
+    doc_a = make_pdf(tmp_path / "November_2024_Results.pdf", ["Grade nine achieved."])
+    doc_b = make_pdf(tmp_path / "Mechanics_Notes.pdf", ["Force equals mass times acceleration."])
+    store = VectorStore(data_dir=tmp_path / "store", embedder=FakeEmbedder())
+    store.add_pdf(doc_a)
+    store.add_pdf(doc_b)
+    retriever = HybridRetriever(store)
+
+    hits = retriever.retrieve("November", top_k=2, mode="hybrid")
+    assert hits
+    assert hits[0].chunk.source == "November_2024_Results.pdf"
