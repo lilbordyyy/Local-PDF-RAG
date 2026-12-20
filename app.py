@@ -16,6 +16,7 @@ from local_pdf_rag.config import (
     load_profiles,
     save_active_profile,
 )
+from local_pdf_rag.ingest import parse_page_range
 from local_pdf_rag.llm import OllamaClient, OllamaError, OllamaStatus
 from local_pdf_rag.retriever import HybridRetriever, RetrievalMode
 from local_pdf_rag.store import VectorStore
@@ -82,8 +83,6 @@ def _render_flash_messages() -> None:
 
 def main() -> None:
     st.set_page_config(page_title="local-pdf-rag", layout="wide")
-    st.title("local-pdf-rag")
-    st.caption("Local offline PDF Q&A with exact page citations.")
 
     store = _get_store()
     retriever = _get_retriever(store)
@@ -92,11 +91,11 @@ def main() -> None:
     client = OllamaClient(base_url=DEFAULT_OLLAMA_URL)
 
     with st.sidebar:
-        st.header("Hardware Tier")
+        st.header("Settings")
         keys = _ordered_profile_keys(profiles)
         default_index = keys.index(active_profile.id) if active_profile.id in keys else 0
         selected_key = st.selectbox(
-            "Select preset",
+            "Hardware tier",
             options=keys,
             index=default_index,
             format_func=lambda k: profiles[k].label,
@@ -112,7 +111,7 @@ def main() -> None:
         )
 
         # Cached Ollama status check with manual refresh.
-        if st.button("Refresh Ollama status"):
+        if st.button("Refresh Ollama status", use_container_width=True):
             _cached_ollama_status.clear()
         status = _cached_ollama_status(DEFAULT_OLLAMA_URL)
         if not status.running:
@@ -151,36 +150,17 @@ def main() -> None:
         enable_ocr = st.checkbox(
             "Auto-OCR scanned pages",
             value=True,
-            help="Runs local RapidOCR only on pages where pypdf finds no embedded text.",
+            help="Runs local RapidOCR (scale=1.5) only on pages with no embedded text.",
         )
-        if uploaded_files and st.button("Index uploaded PDFs", type="primary"):
-            with tempfile.TemporaryDirectory() as tmp_dir:
-                tmp_path = Path(tmp_dir)
-                total_chunks = 0
-                indexed_files = 0
-                with st.spinner("Extracting text and building local CPU embeddings..."):
-                    for uploaded in uploaded_files:
-                        try:
-                            pdf_path = _save_uploaded_pdf(uploaded, tmp_path)
-                            count = store.add_pdf(pdf_path, enable_ocr=enable_ocr)
-                        except Exception as exc:
-                            _set_flash("error", f"Failed to index `{uploaded.name}`: {exc}")
-                            continue
-                        if count == 0:
-                            _set_flash(
-                                "warning",
-                                f"`{pdf_path.name}` produced 0 chunks "
-                                "(likely scanned or image-only PDF).",
-                            )
-                        else:
-                            indexed_files += 1
-                            total_chunks += count
-                if indexed_files > 0:
-                    _set_flash(
-                        "success",
-                        f"Indexed {indexed_files} file(s), {total_chunks} chunk(s).",
-                    )
-            st.rerun()
+        page_range_text = st.text_input(
+            "Page range (optional)",
+            placeholder="e.g. 1-15 (blank = all pages)",
+            help="Index just one chapter of a large scanned book to save time.",
+        )
+        index_clicked = bool(
+            uploaded_files
+            and st.button("Index uploaded PDFs", type="primary", use_container_width=True)
+        )
 
         st.divider()
         st.header("Library")
@@ -207,14 +187,95 @@ def main() -> None:
                             _set_flash("info", f"Deleted `{source}` from library.")
                         st.rerun()
 
-    # Main view
+    # Main view header + metrics strip
+    st.title("local-pdf-rag")
+    st.caption("Local offline PDF Q&A with exact `[filename, p. X]` page citations.")
+
+    total_chunks_indexed = sum(int(e["chunks"]) for e in entries)
+    m1, m2, m3, m4 = st.columns(4)
+    m1.metric("Indexed PDFs", len(entries))
+    m2.metric("Total Chunks", total_chunks_indexed)
+    m3.metric("Model", active_profile.model)
+    m4.metric("Mode", "Hybrid" if retrieval_mode == "hybrid" else "Semantic")
+
+    st.divider()
     _render_flash_messages()
 
-    question = st.text_input(
-        "Ask a question about your PDFs",
-        placeholder="Example: What is the formula for kinetic energy?",
-    )
-    ask_clicked = st.button("Ask", type="primary")
+    # Handle indexing in the main area so the live OCR progress bar is clearly visible.
+    if index_clicked and uploaded_files:
+        try:
+            parsed_range = parse_page_range(page_range_text)
+        except ValueError as exc:
+            st.error(str(exc))
+            return
+
+        with st.status("Indexing uploaded PDFs...", expanded=True) as index_status:
+            progress_bar = st.progress(0.0)
+            status_text = st.empty()
+            with tempfile.TemporaryDirectory() as tmp_dir:
+                tmp_path = Path(tmp_dir)
+                total_chunks = 0
+                indexed_files = 0
+                for uploaded in uploaded_files:
+                    file_label = str(uploaded.name)
+                    status_text.write(f"Reading `{file_label}`...")
+                    progress_bar.progress(0.0)
+
+                    def _on_ocr_progress(
+                        done: int,
+                        total: int,
+                        page_num: int,
+                        label: str = file_label,
+                    ) -> None:
+                        frac = done / total if total > 0 else 1.0
+                        progress_bar.progress(min(max(frac, 0.0), 1.0))
+                        status_text.write(
+                            f"OCR `{label}`: page **{page_num}** ({done} / {total} scanned pages)"
+                        )
+
+                    try:
+                        pdf_path = _save_uploaded_pdf(uploaded, tmp_path)
+                        count = store.add_pdf(
+                            pdf_path,
+                            enable_ocr=enable_ocr,
+                            page_range=parsed_range,
+                            ocr_scale=1.5,
+                            ocr_progress_cb=_on_ocr_progress,
+                        )
+                    except Exception as exc:
+                        _set_flash("error", f"Failed to index `{file_label}`: {exc}")
+                        continue
+
+                    progress_bar.progress(1.0)
+                    if count == 0:
+                        hint = (
+                            "Enable **Auto-OCR scanned pages** in the sidebar to read scanned PDFs."
+                            if not enable_ocr
+                            else "No readable text found in the selected pages."
+                        )
+                        _set_flash("warning", f"`{pdf_path.name}` produced 0 chunks. {hint}")
+                    else:
+                        indexed_files += 1
+                        total_chunks += count
+                if indexed_files > 0:
+                    _set_flash(
+                        "success",
+                        f"Indexed {indexed_files} file(s), {total_chunks} chunk(s).",
+                    )
+            index_status.update(label="Indexing complete", state="complete")
+        st.rerun()
+
+    # Question input form (pressing Enter submits)
+    with st.form("ask_form", clear_on_submit=False):
+        q_col, btn_col = st.columns([5, 1])
+        with q_col:
+            question = st.text_input(
+                "Ask a question about your PDFs",
+                placeholder="Example: What is the formula for kinetic energy?",
+                label_visibility="collapsed",
+            )
+        with btn_col:
+            ask_clicked = st.form_submit_button("Ask", type="primary", use_container_width=True)
 
     if ask_clicked and question.strip():
         if not entries:

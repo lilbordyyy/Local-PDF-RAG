@@ -2,10 +2,13 @@
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
 import numpy as np
+
+ProgressCallback = Callable[[int, int, int], None]
 
 _OCR_ENGINE: Any = None
 
@@ -36,10 +39,12 @@ def extract_text_from_result(ocr_result: Any) -> str:
 def ocr_pdf_pages(
     pdf_path: Path,
     page_numbers: list[int],
-    scale: float = 2.0,
+    scale: float = 1.5,
+    progress_cb: ProgressCallback | None = None,
 ) -> dict[int, str]:
     """Render and OCR only the requested 1-indexed PDF pages."""
-    if not page_numbers:
+    targets = sorted(set(page_numbers))
+    if not targets:
         return {}
 
     import pypdfium2 as pdfium
@@ -49,9 +54,9 @@ def ocr_pdf_pages(
     doc = pdfium.PdfDocument(str(pdf_path))
     try:
         total_pages = len(doc)
-        for page_num in sorted(set(page_numbers)):
-            if page_num < 1 or page_num > total_pages:
-                continue
+        valid_targets = [p for p in targets if 1 <= p <= total_pages]
+        total = len(valid_targets)
+        for idx, page_num in enumerate(valid_targets, start=1):
             page = doc[page_num - 1]
             bitmap = page.render(scale=scale)
             try:
@@ -64,6 +69,8 @@ def ocr_pdf_pages(
             finally:
                 bitmap.close()
                 page.close()
+            if progress_cb is not None:
+                progress_cb(idx, total, page_num)
     finally:
         doc.close()
 

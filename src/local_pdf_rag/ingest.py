@@ -10,6 +10,28 @@ from pypdf import PdfReader
 from pypdf.errors import FileNotDecryptedError, PdfReadError
 
 OcrCallback = Callable[[Path, list[int]], dict[int, str]]
+ProgressCallback = Callable[[int, int, int], None]
+
+
+def parse_page_range(spec: str) -> tuple[int, int] | None:
+    """Parse an optional 1-indexed page range like '1-15' or '7'."""
+    cleaned = spec.strip()
+    if not cleaned:
+        return None
+    if "-" in cleaned:
+        parts = cleaned.split("-", 1)
+        if not parts[0].strip().isdigit() or not parts[1].strip().isdigit():
+            raise ValueError(f"Invalid page range: {spec!r}. Use e.g. '1-15' or '7'.")
+        start, end = int(parts[0].strip()), int(parts[1].strip())
+        if start < 1 or end < start:
+            raise ValueError(f"Invalid page range: {spec!r}. Start must be >= 1 and <= end.")
+        return (start, end)
+    if cleaned.isdigit():
+        page = int(cleaned)
+        if page < 1:
+            raise ValueError("Page number must be >= 1.")
+        return (page, page)
+    raise ValueError(f"Invalid page range: {spec!r}. Use e.g. '1-15' or '7'.")
 
 
 @dataclass(frozen=True)
@@ -26,6 +48,9 @@ def extract_pages(
     pdf_path: Path,
     enable_ocr: bool = True,
     ocr_fn: OcrCallback | None = None,
+    page_range: tuple[int, int] | None = None,
+    ocr_scale: float = 1.5,
+    ocr_progress_cb: ProgressCallback | None = None,
 ) -> list[tuple[int, str]]:
     """Extract non-empty pages as (1-indexed page, text), with OCR fallback for empty pages."""
     try:
@@ -42,6 +67,8 @@ def extract_pages(
     page_map: dict[int, str] = {}
     empty_pages: list[int] = []
     for page_num, page in enumerate(reader.pages, start=1):
+        if page_range is not None and not (page_range[0] <= page_num <= page_range[1]):
+            continue
         try:
             raw_text = page.extract_text() or ""
         except Exception as exc:
@@ -58,8 +85,14 @@ def extract_pages(
         if ocr_fn is None:
             from local_pdf_rag.ocr import ocr_pdf_pages
 
-            ocr_fn = ocr_pdf_pages
-        ocr_map = ocr_fn(pdf_path, empty_pages)
+            ocr_map = ocr_pdf_pages(
+                pdf_path,
+                empty_pages,
+                scale=ocr_scale,
+                progress_cb=ocr_progress_cb,
+            )
+        else:
+            ocr_map = ocr_fn(pdf_path, empty_pages)
         for page_num, raw_ocr_text in ocr_map.items():
             normalized = " ".join(raw_ocr_text.split())
             if normalized:
@@ -120,6 +153,9 @@ def ingest_pdf(
     overlap: int = 60,
     enable_ocr: bool = True,
     ocr_fn: OcrCallback | None = None,
+    page_range: tuple[int, int] | None = None,
+    ocr_scale: float = 1.5,
+    ocr_progress_cb: ProgressCallback | None = None,
 ) -> list[Chunk]:
     """Extract and chunk a single PDF file."""
     path = Path(pdf_path)
@@ -128,7 +164,14 @@ def ingest_pdf(
 
     source = path.name
     chunks: list[Chunk] = []
-    for page_num, page_text in extract_pages(path, enable_ocr=enable_ocr, ocr_fn=ocr_fn):
+    for page_num, page_text in extract_pages(
+        path,
+        enable_ocr=enable_ocr,
+        ocr_fn=ocr_fn,
+        page_range=page_range,
+        ocr_scale=ocr_scale,
+        ocr_progress_cb=ocr_progress_cb,
+    ):
         for idx, piece in enumerate(chunk_text(page_text, chunk_size=chunk_size, overlap=overlap)):
             chunks.append(
                 Chunk(
