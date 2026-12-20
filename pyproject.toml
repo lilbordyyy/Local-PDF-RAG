@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "local-pdf-rag"
-version = "1.2.2"
+version = "2.0.0"
 description = "Local offline PDF question-answering tool with page citations."
 readme = "README.md"
 requires-python = ">=3.11,<3.14"

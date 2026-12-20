@@ -6,20 +6,20 @@ A local, offline PDF question-answering tool with exact `[filename, p. X]` page 
 
 ## Status
 
-Version `1.2.2` is ready to use on Windows, Linux, and macOS. It reads text and scanned 2-column PDFs locally, combines Lucene BM25 with FAISS on CPU, and answers questions through Ollama with `[filename, p. X]` citations.
+Version `2.0.0` is ready to use on Windows, Linux, and macOS. It reads text, Markdown tables, and scanned PDFs locally, combines `BAAI/bge-small-en-v1.5`, Lucene BM25, and a CPU cross-encoder reranker, and answers in a multi-turn chat UI through Ollama (with Vision page reading on `4 GB+` presets).
 
 ## Architecture
 
 ```text
-PDF files --> pypdf (page text) --[empty page]--> RapidOCR + PyPDFium2
+PDF files --> pymupdf4llm (Markdown + tables) --[sparse page]--> RapidOCR (table-aware)
                                          |
                                          v
-                           chunker (450 chars, 60 overlap)
+                           chunker (900 chars, 120 overlap)
                                          |
                                          v
                     +--------------------+--------------------+
                     |                                         |
-         all-MiniLM-L6-v2 (CPU)                      BM25 tokenizer
+        bge-small-en-v1.5 (CPU)                       BM25 tokenizer
                     |                                         |
                     v                                         v
            FAISS IndexFlatIP                          Lucene BM25
@@ -27,10 +27,13 @@ PDF files --> pypdf (page text) --[empty page]--> RapidOCR + PyPDFium2
                     +------------> RRF fusion <---------------+
                                          |
                                          v
-                           Ollama (127.0.0.1:11434)
+                        Cross-Encoder Reranker (CPU)
                                          |
                                          v
-                           Answer + [filename, p. X]
+                 Ollama /api/chat (Vision) or /api/generate
+                                         |
+                                         v
+                          Answer + [filename, p. X]
 ```
 
 ## Quick Start (Windows)
@@ -42,7 +45,7 @@ powershell -ExecutionPolicy Bypass -File .\run.ps1
 
 `install.ps1` checks for `uv` and `Ollama` (offers to install missing tools via `winget`, refreshes the session `PATH`, or pass `-AutoInstall`), runs `uv sync --frozen`, asks for your PC tier (`1` Minimum / `2` Recommended / `3` Best), pulls the matching model, and saves `config/hardware_profile.json`. `run.ps1` checks Ollama (starts it in the background if stopped) and launches Streamlit.
 
-The first time you index a PDF, `all-MiniLM-L6-v2` (~90 MB) is downloaded once from Hugging Face and cached locally. After that, indexing and search run offline. Scanned pages use local OCR with 2-column layout sorting; visual graphs and diagrams are not read directly by this text-only tool.
+The first time you index a PDF, `BAAI/bge-small-en-v1.5` (~130 MB) is downloaded once from Hugging Face and cached locally. The first time you ask a question with smart reranking enabled, `cross-encoder/ms-marco-MiniLM-L-6-v2` (~90 MB) is cached the same way. After that, indexing and search run offline. Scanned pages use table-aware local OCR; on Recommended and Best presets, Ollama Vision inspects up to 2 retrieved page images directly for graphs, diagrams, and tables.
 
 ## Quick Start (Linux / macOS)
 
@@ -54,11 +57,11 @@ uv run python scripts/setup_wizard.py --skip-sync
 uv run streamlit run app.py --server.address 127.0.0.1
 ```
 
-| Tier | Target Hardware | Model | Approx. Memory | `num_ctx` | `top_k` |
-| :--- | :--- | :--- | :--- | :--- | :--- |
-| Minimum | 2 GB VRAM GPU or 8 GB RAM (CPU-only) | `qwen2.5:1.5b` | ~1.1 GB | `2048` | `3` |
-| Recommended | 4 GB VRAM GPU | `qwen2.5:3b` | ~2.1 GB | `3072` | `4` |
-| Best | 8 GB+ VRAM GPU | `qwen2.5:7b` | ~4.7 GB | `4096` | `5` |
+| Tier | Target Hardware | Model | Vision | Approx. Memory | `num_ctx` | `top_k` |
+| :--- | :--- | :--- | :--- | :--- | :--- | :--- |
+| Minimum | 2 GB VRAM GPU or 8 GB RAM (CPU-only) | `qwen2.5:1.5b` | No (text-only) | ~1.1 GB | `2048` | `3` |
+| Recommended | 4 GB VRAM GPU | `gemma3:4b` | Yes | ~3.3 GB | `4096` | `5` |
+| Best | 8 GB+ VRAM GPU | `qwen2.5vl:7b` | Yes | ~6.0 GB | `4096` | `6` |
 
 ## CLI Usage
 
@@ -107,7 +110,7 @@ Run the evaluation harness yourself:
 uv run python eval/run_eval.py
 ```
 
-Small smoke benchmark on 2 synthetic study PDFs (`physics_mechanics.pdf`, `intro_statistics.pdf`, 16 chunks, 20 Q&A pairs) recorded in `eval/results.json`. Because 16 chunks is small, treat this as a regression check rather than a large-corpus accuracy benchmark.
+Small smoke benchmark baseline (`v1.2.1`, before the `v2.0.0` `bge-small` + reranker + Vision upgrade) on 2 synthetic study PDFs (`physics_mechanics.pdf`, `intro_statistics.pdf`, 16 chunks, 20 Q&A pairs) recorded in `eval/results.json`. Because 16 chunks is small, treat this as a regression check rather than a large-corpus accuracy benchmark. Re-run `eval/run_eval.py` locally to measure `v2.0.0` models on your machine.
 
 | Retrieval Mode | Recall@1 | Recall@3 | Recall@5 | Avg CPU Latency |
 | :--- | :--- | :--- | :--- | :--- |
