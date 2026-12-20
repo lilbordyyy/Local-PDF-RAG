@@ -74,3 +74,10 @@ def test_chunk_text_large_overlap_makes_steady_progress() -> None:
     text = " ".join(words)
     chunks = chunk_text(text, chunk_size=60, overlap=40)
     assert 2 <= len(chunks) <= 20
+
+
+def test_corrupt_pdf_raises_value_error(tmp_path: Path) -> None:
+    bad_pdf = tmp_path / "corrupt.pdf"
+    bad_pdf.write_bytes(b"not a real pdf file at all")
+    with pytest.raises(ValueError):
+        extract_pages(bad_pdf, enable_ocr=False)

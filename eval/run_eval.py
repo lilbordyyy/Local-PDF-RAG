@@ -154,7 +154,11 @@ def evaluate_generation(
             )
             elapsed_ms = (time.perf_counter() - start) * 1000.0
             latencies_ms.append(elapsed_ms)
-            if answer.found and citation_matches(answer.answer, expected_source, expected_page):
+            if answer.found and citation_matches(
+                " ".join(f"[{c}]" for c in answer.citations),
+                expected_source,
+                expected_page,
+            ):
                 correct += 1
         except OllamaError:
             errors += 1
@@ -163,6 +167,7 @@ def evaluate_generation(
     avg_latency = round(sum(latencies_ms) / len(latencies_ms), 2) if latencies_ms else None
     return {
         "model": model,
+        "mode": mode,
         "status": "ok" if errors == 0 else "partial_errors",
         "num_questions": total,
         "errors": errors,

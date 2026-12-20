@@ -133,3 +133,34 @@ def test_manifest_path_traversal_is_ignored(tmp_path: Path) -> None:
     assert store.delete_pdf("evil.pdf") is False
     assert outside.exists()
 
+
+def test_add_empty_chunks_preserves_existing_pdf(tmp_path: Path) -> None:
+    pdf_path = make_pdf(tmp_path / "notes.pdf", ["Conservation of momentum holds."])
+    store = VectorStore(data_dir=tmp_path / "store", embedder=FakeEmbedder())
+    assert store.add_pdf(pdf_path) == 1
+    assert store.add_chunks("notes.pdf", []) == 0
+    assert store.list_pdfs() == [{"source": "notes.pdf", "chunks": 1, "pages": 1}]
+
+
+def test_page_range_merge_preserves_other_pages_and_rotates_id(tmp_path: Path) -> None:
+    pdf_path = make_pdf(
+        tmp_path / "book.pdf",
+        [
+            "Page one kinematics notes.",
+            "Page two dynamics notes.",
+            "Page three energy notes.",
+        ],
+    )
+    store = VectorStore(data_dir=tmp_path / "store", embedder=FakeEmbedder())
+    assert store.add_pdf(pdf_path, page_range=(1, 1)) == 1
+    first_id = store._manifest["book.pdf"]
+
+    assert store.add_pdf(pdf_path, page_range=(3, 3)) == 1
+    second_id = store._manifest["book.pdf"]
+
+    assert first_id != second_id
+    assert store.list_pdfs() == [{"source": "book.pdf", "chunks": 2, "pages": 2}]
+    pages = sorted(c.page for c in store.chunks)
+    assert pages == [1, 3]
+
+

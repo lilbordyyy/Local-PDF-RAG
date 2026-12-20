@@ -4,8 +4,8 @@
 .DESCRIPTION
     Checks for uv and ollama (offers to install missing tools via winget),
     runs uv sync first so the package is installed before launching the wizard,
-    pulls the selected Ollama model for your PC hardware tier, and writes
-    config\hardware_profile.json.
+    ensures Ollama is running, pulls the selected Ollama model for your PC
+    hardware tier, and writes config\hardware_profile.json.
 #>
 [CmdletBinding()]
 param(
@@ -26,18 +26,53 @@ if ([string]::IsNullOrWhiteSpace($RepoRoot)) {
 function Update-SessionPath {
     $MachinePath = [Environment]::GetEnvironmentVariable('Path', 'Machine')
     $UserPath = [Environment]::GetEnvironmentVariable('Path', 'User')
-    $Parts = @($MachinePath, $UserPath) | Where-Object { -not [string]::IsNullOrWhiteSpace($_) }
-    $Current = ($Parts -join ';')
     $ExtraDirs = @(
         (Join-Path $env:LOCALAPPDATA 'Programs\Ollama'),
         (Join-Path $env:USERPROFILE '.local\bin')
-    )
-    foreach ($Dir in $ExtraDirs) {
-        if ((Test-Path -LiteralPath $Dir -PathType Container) -and ($Current -notlike "*$Dir*")) {
-            $Current = "$Current;$Dir"
+    ) | Where-Object { Test-Path -LiteralPath $_ -PathType Container }
+
+    $RawEntries = @($env:Path, $MachinePath, $UserPath) -join ';'
+    $Seen = @{}
+    $Result = New-Object System.Collections.Generic.List[string]
+    foreach ($Entry in ($RawEntries -split ';')) {
+        $Trimmed = $Entry.Trim()
+        if ([string]::IsNullOrWhiteSpace($Trimmed)) { continue }
+        $Key = $Trimmed.TrimEnd('\').ToLowerInvariant()
+        if (-not $Seen.ContainsKey($Key)) {
+            $Seen[$Key] = $true
+            $Result.Add($Trimmed)
         }
     }
-    $env:Path = $Current
+    foreach ($Dir in $ExtraDirs) {
+        $Key = $Dir.TrimEnd('\').ToLowerInvariant()
+        if (-not $Seen.ContainsKey($Key)) {
+            $Seen[$Key] = $true
+            $Result.Add($Dir)
+        }
+    }
+    $env:Path = ($Result -join ';')
+}
+
+function Test-OllamaReady {
+    param([int]$TimeoutSec = 2)
+    $Response = $null
+    try {
+        $Request = [System.Net.HttpWebRequest]::Create('http://127.0.0.1:11434/api/tags')
+        $Request.Method = 'GET'
+        $Request.Timeout = $TimeoutSec * 1000
+        $Request.Proxy = $null
+        $Response = $Request.GetResponse()
+        return $true
+    }
+    catch {
+        return $false
+    }
+    finally {
+        if ($null -ne $Response) {
+            $Response.Close()
+            $Response.Dispose()
+        }
+    }
 }
 
 function Install-MissingTool {
@@ -99,6 +134,8 @@ function Install-MissingTool {
     return $true
 }
 
+Update-SessionPath
+
 Write-Host "=== local-pdf-rag Setup ===" -ForegroundColor Cyan
 
 # [1/4] Check (and optionally install) uv
@@ -137,7 +174,7 @@ if (-not (Test-Path -LiteralPath $WizardPath -PathType Leaf)) {
     exit 1
 }
 
-$WizardArgs = @('run', '--no-sync', 'python', $WizardPath, '--skip-sync')
+$WizardArgs = @('run', '--no-sync', 'python', $WizardPath, '--skip-sync', '--no-launch-hint')
 if (-not [string]::IsNullOrWhiteSpace($Tier)) {
     $WizardArgs += @('--tier', $Tier)
 }
@@ -150,6 +187,7 @@ Push-Location -LiteralPath $RepoRoot
 try {
     # Prevent PS 5.1 from treating native stderr warnings as terminating errors.
     $ErrorActionPreference = 'Continue'
+
     # [3/4] Install locked Python dependencies
     Write-Host "`n[3/4] Installing Python dependencies (uv sync --frozen)..." -ForegroundColor Cyan
     & uv sync --frozen
@@ -157,6 +195,30 @@ try {
     if ($SyncCode -ne 0) {
         Write-Host "uv sync --frozen failed with exit code $SyncCode." -ForegroundColor Red
         exit $SyncCode
+    }
+
+    # Ensure Ollama daemon is running before setup_wizard invokes 'ollama pull'.
+    if (-not $SkipPull -and -not (Test-OllamaReady)) {
+        Write-Host "Starting Ollama daemon so the model can be pulled..." -ForegroundColor Cyan
+        $OllamaProc = $null
+        try {
+            $OllamaProc = Start-Process -FilePath 'ollama' -ArgumentList 'serve' -WindowStyle Hidden -PassThru
+        }
+        catch {
+            Write-Host "Warning: could not auto-start Ollama ($($_.Exception.Message))." -ForegroundColor Yellow
+        }
+        for ($i = 0; $i -lt 10; $i++) {
+            if ($null -ne $OllamaProc -and $OllamaProc.HasExited) {
+                break
+            }
+            Start-Sleep -Seconds 1
+            if (Test-OllamaReady) {
+                break
+            }
+        }
+        if (-not (Test-OllamaReady)) {
+            Write-Host "Warning: Ollama did not respond at http://127.0.0.1:11434 yet." -ForegroundColor Yellow
+        }
     }
 
     # [4/4] Select hardware tier and pull model

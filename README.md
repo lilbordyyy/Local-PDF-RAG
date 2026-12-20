@@ -6,7 +6,7 @@ A local, offline PDF question-answering tool with exact `[filename, p. X]` page 
 
 ## Status
 
-Version `1.2.0`: PDF extraction with 2-column-aware per-page OCR auto-fallback (`RapidOCR` + `PyPDFium2` for scanned PDFs), CPU embeddings (`all-MiniLM-L6-v2`), persistent FAISS index, hybrid `BM25Plus` + FAISS retrieval (Reciprocal Rank Fusion), 3-tier hardware presets, Windows `install.ps1` / `run.ps1` / `uninstall.ps1` scripts, Streamlit web UI with text-only diagram guardrails, CLI, and offline tests.
+Version `1.2.2`: PDF extraction with 2-column-aware per-page OCR auto-fallback (`RapidOCR` + `PyPDFium2` for scanned PDFs), CPU embeddings (`all-MiniLM-L6-v2`), persistent FAISS index with lockfile and page-range merging, hybrid Lucene BM25 + FAISS retrieval (Reciprocal Rank Fusion), 3-tier hardware presets, Windows `install.ps1` / `run.ps1` / `uninstall.ps1` scripts, Streamlit web UI with text-only diagram guardrails, CLI, and offline tests.
 
 ## Architecture
 
@@ -22,12 +22,12 @@ PDF files --> pypdf (page text) --[empty page]--> RapidOCR + PyPDFium2
          all-MiniLM-L6-v2 (CPU)                      BM25 tokenizer
                     |                                         |
                     v                                         v
-           FAISS IndexFlatIP                           BM25Okapi
+           FAISS IndexFlatIP                          Lucene BM25
                     |                                         |
                     +------------> RRF fusion <---------------+
                                          |
                                          v
-                           Ollama (localhost:11434)
+                           Ollama (127.0.0.1:11434)
                                          |
                                          v
                            Answer + [filename, p. X]
@@ -46,12 +46,12 @@ The first time you index a PDF, `all-MiniLM-L6-v2` (~90 MB) is downloaded once f
 
 ## Quick Start (Linux / macOS)
 
-Requires [uv](https://docs.astral.sh/uv/) and [Ollama](https://ollama.com/download).
+Requires [uv](https://docs.astral.sh/uv/) and [Ollama](https://ollama.com/download). Make sure Ollama is running (`ollama serve`) before running `setup_wizard.py`.
 
 ```bash
 uv sync --frozen
 uv run python scripts/setup_wizard.py --skip-sync
-uv run streamlit run app.py
+uv run streamlit run app.py --server.address 127.0.0.1
 ```
 
 | Tier | Target Hardware | Model | Approx. Memory | `num_ctx` | `top_k` |
@@ -103,7 +103,7 @@ Small smoke benchmark on 2 synthetic study PDFs (`physics_mechanics.pdf`, `intro
 | Retrieval Mode | Recall@1 | Recall@3 | Recall@5 | Avg CPU Latency |
 | :--- | :--- | :--- | :--- | :--- |
 | Semantic Only (FAISS, `all-MiniLM-L6-v2`) | `95.00%` | `100.00%` | `100.00%` | `5.09 ms` |
-| Hybrid (`BM25Plus` + FAISS RRF) | `95.00%` | `100.00%` | `100.00%` | `4.97 ms` |
+| Hybrid (Lucene BM25 + FAISS RRF) | `95.00%` | `100.00%` | `100.00%` | `4.97 ms` |
 
 | Generation Model | Retrieval Mode | Citation Accuracy | Avg Latency | Errors |
 | :--- | :--- | :--- | :--- | :--- |

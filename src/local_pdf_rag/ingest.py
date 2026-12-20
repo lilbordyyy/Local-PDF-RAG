@@ -51,8 +51,9 @@ def extract_pages(
     page_range: tuple[int, int] | None = None,
     ocr_scale: float = 1.5,
     ocr_progress_cb: ProgressCallback | None = None,
+    min_text_chars: int = 20,
 ) -> list[tuple[int, str]]:
-    """Extract non-empty pages as (1-indexed page, text), with OCR fallback for empty pages."""
+    """Extract non-empty pages as (1-indexed page, text), with OCR fallback for sparse pages."""
     try:
         reader = PdfReader(str(pdf_path))
         if reader.is_encrypted:
@@ -65,7 +66,7 @@ def extract_pages(
         raise ValueError(f"PDF could not be read ({pdf_path.name}): {exc}") from exc
 
     page_map: dict[int, str] = {}
-    empty_pages: list[int] = []
+    ocr_candidates: list[int] = []
     for page_num, page in enumerate(reader.pages, start=1):
         if page_range is not None and not (page_range[0] <= page_num <= page_range[1]):
             continue
@@ -78,25 +79,26 @@ def extract_pages(
         normalized = " ".join(raw_text.split())
         if normalized:
             page_map[page_num] = normalized
-        else:
-            empty_pages.append(page_num)
+        if len(normalized) < min_text_chars:
+            ocr_candidates.append(page_num)
 
-    if enable_ocr and empty_pages:
+    if enable_ocr and ocr_candidates:
         if ocr_fn is None:
             from local_pdf_rag.ocr import ocr_pdf_pages
 
             ocr_map = ocr_pdf_pages(
                 pdf_path,
-                empty_pages,
+                ocr_candidates,
                 scale=ocr_scale,
                 progress_cb=ocr_progress_cb,
             )
         else:
-            ocr_map = ocr_fn(pdf_path, empty_pages)
+            ocr_map = ocr_fn(pdf_path, ocr_candidates)
         for page_num, raw_ocr_text in ocr_map.items():
             normalized = " ".join(raw_ocr_text.split())
-            if normalized:
-                page_map[int(page_num)] = normalized
+            pnum = int(page_num)
+            if normalized and len(normalized) > len(page_map.get(pnum, "")):
+                page_map[pnum] = normalized
 
     return [(page_num, page_map[page_num]) for page_num in sorted(page_map)]
 
@@ -156,6 +158,7 @@ def ingest_pdf(
     page_range: tuple[int, int] | None = None,
     ocr_scale: float = 1.5,
     ocr_progress_cb: ProgressCallback | None = None,
+    min_text_chars: int = 20,
 ) -> list[Chunk]:
     """Extract and chunk a single PDF file."""
     path = Path(pdf_path)
@@ -171,6 +174,7 @@ def ingest_pdf(
         page_range=page_range,
         ocr_scale=ocr_scale,
         ocr_progress_cb=ocr_progress_cb,
+        min_text_chars=min_text_chars,
     ):
         for idx, piece in enumerate(chunk_text(page_text, chunk_size=chunk_size, overlap=overlap)):
             chunks.append(

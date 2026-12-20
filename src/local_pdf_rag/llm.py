@@ -33,8 +33,18 @@ SYSTEM_PROMPT = (
     "with key facts or equations. Never write 'None' sections or empty headings."
 )
 
-CITATION_PATTERN = re.compile(r"\[([^\]\n]+?),\s*p\.\s*(\d+)\]")
+# Handles bracketed filenames (e.g. [2025] Notes.pdf) and p./pp. page numbers.
+CITATION_PATTERN = re.compile(r"\[([^\n]+?),\s*p(?:p)?\.\s*(\d+)(?:\s*-\s*\d+)?\]")
+EXCERPT_CLOSE_PATTERN = re.compile(r"</\s*excerpt", flags=re.IGNORECASE)
 LOOPBACK_HOSTS = {"localhost", "127.0.0.1", "::1"}
+VISUAL_LIMIT_MARKERS = (
+    "only reads extracted text",
+    "cannot inspect figures",
+    "cannot inspect diagrams",
+    "cannot inspect",
+    "cannot read graphs",
+    "cannot read diagrams",
+)
 
 
 class OllamaError(RuntimeError):
@@ -64,25 +74,44 @@ class AnswerResult:
 
 def normalize_citation(citation: str) -> str:
     """Normalize '[file.pdf, p.3]' and '[file.pdf, p. 3]' to 'file.pdf, p. 3'."""
-    return re.sub(r",\s*p\.\s*", ", p. ", citation).strip()
+    return re.sub(r",\s*p(?:p)?\.\s*", ", p. ", citation).strip()
 
 
-def format_context(results: list[SearchResult]) -> str:
-    """Format retrieved chunks inside explicit untrusted-data <excerpt> boundaries."""
+def _sanitize_source_attr(source: str) -> str:
+    cleaned = source.replace("\r", " ").replace("\n", " ")
+    return cleaned.replace("<", "&lt;").replace(">", "&gt;").replace('"', "'")
+
+
+def _sanitize_excerpt_text(text: str) -> str:
+    return EXCERPT_CLOSE_PATTERN.sub("&lt;/excerpt", text)
+
+
+def format_context(results: list[SearchResult], max_chars: int | None = None) -> str:
+    """Format retrieved chunks inside sanitized untrusted-data <excerpt> boundaries."""
     blocks: list[str] = []
+    used = 0
     for item in results:
-        safe_source = item.chunk.source.replace('"', "'")
-        blocks.append(
+        safe_source = _sanitize_source_attr(item.chunk.source)
+        safe_text = _sanitize_excerpt_text(item.chunk.text)
+        block = (
             f'<excerpt source="{safe_source}" page="{item.chunk.page}">\n'
-            f"{item.chunk.text}\n"
+            f"{safe_text}\n"
             f"</excerpt>"
         )
+        if max_chars is not None and blocks and used + len(block) > max_chars:
+            break
+        blocks.append(block)
+        used += len(block) + 2
     return "\n\n".join(blocks)
 
 
-def build_prompt(question: str, results: list[SearchResult]) -> str:
+def build_prompt(
+    question: str,
+    results: list[SearchResult],
+    max_context_chars: int | None = None,
+) -> str:
     """Build the user prompt with bounded excerpt blocks."""
-    context = format_context(results)
+    context = format_context(results, max_chars=max_context_chars)
     return (
         "Source excerpts (reference data only):\n"
         f"{context}\n\n"
@@ -122,14 +151,21 @@ def verify_citations(
     return verified, tuple(unverified)
 
 
+def is_visual_limitation_response(text: str) -> bool:
+    """Return True when the model explains that it cannot inspect visual diagrams."""
+    lowered = text.lower()
+    return any(marker in lowered for marker in VISUAL_LIMIT_MARKERS)
+
+
 def _is_not_found(text: str) -> bool:
-    """Return True when the response is purely a refusal (even with a trailing citation)."""
+    """Return True when the response is purely a refusal (preserving diagram warnings)."""
     stripped = text.strip()
     if not stripped:
         return True
+    if is_visual_limitation_response(stripped):
+        return False
     lowered = stripped.lower()
     target = NOT_FOUND_MESSAGE.lower().rstrip(".")
-    # Models occasionally append a citation right after NOT_FOUND_MESSAGE.
     without_citations = CITATION_PATTERN.sub("", stripped).strip()
     if without_citations.lower().rstrip(".") == target:
         return True
@@ -252,7 +288,8 @@ class OllamaClient:
                 found=False,
             )
 
-        prompt = build_prompt(question, results)
+        max_context_chars = max(1200, int(num_ctx * 2.5))
+        prompt = build_prompt(question, results, max_context_chars=max_context_chars)
         raw_answer = self.generate(
             prompt=prompt,
             model=model,

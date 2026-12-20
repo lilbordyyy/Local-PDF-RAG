@@ -91,11 +91,21 @@ def test_bm25_cache_invalidates_on_add_and_delete(tmp_path: Path) -> None:
     retriever = HybridRetriever(store)
 
     store.add_pdf(first)
-    assert retriever.retrieve("Zeta", top_k=2, mode="hybrid")[0].chunk.source == "first.pdf"
+    # Zero-match BM25 exclusion: Lucene BM25 returns [] when query token is absent.
+    assert retriever._bm25_rank("Zeta", allowed_sources=None, limit=2) == []
 
     store.add_pdf(second)
     assert retriever.retrieve("Zeta", top_k=2, mode="hybrid")[0].chunk.source == "second.pdf"
 
     store.delete_pdf("second.pdf")
+    assert retriever._bm25_rank("Zeta", allowed_sources=None, limit=2) == []
     remaining = retriever.retrieve("Zeta", top_k=2, mode="hybrid")
     assert all(item.chunk.source != "second.pdf" for item in remaining)
+
+
+def test_tokenize_keeps_compound_formula_variable_a() -> None:
+    assert "a" not in tokenize("a force", remove_stopwords=True)
+    compound = tokenize("v_a and f-a and s/a", remove_stopwords=True)
+    assert "a" in compound
+    assert "v_a" in compound
+    assert "f-a" in compound
