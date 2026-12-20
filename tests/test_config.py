@@ -31,3 +31,10 @@ def test_active_profile_defaults_and_roundtrip(tmp_path: Path) -> None:
     loaded = load_active_profile(profile_path=profile_path)
     assert loaded.id == "minimum"
     assert loaded.model == "qwen2.5:1.5b"
+
+
+def test_corrupt_profile_falls_back_to_recommended(tmp_path: Path) -> None:
+    profile_path = tmp_path / "hardware_profile.json"
+    profile_path.write_text("{not valid json", encoding="utf-8")
+    loaded = load_active_profile(profile_path=profile_path)
+    assert loaded.id == "recommended"

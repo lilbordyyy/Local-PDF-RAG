@@ -3,8 +3,9 @@
     Windows setup script for local-pdf-rag.
 .DESCRIPTION
     Checks for uv and ollama (offers to install missing tools via winget),
-    installs Python dependencies, pulls the selected Ollama model for your
-    PC hardware tier, and writes config\hardware_profile.json.
+    runs uv sync first so the package is installed before launching the wizard,
+    pulls the selected Ollama model for your PC hardware tier, and writes
+    config\hardware_profile.json.
 #>
 [CmdletBinding()]
 param(
@@ -119,7 +120,7 @@ if (-not (Test-Path -LiteralPath $WizardPath -PathType Leaf)) {
     exit 1
 }
 
-$WizardArgs = @('run', '--no-sync', 'python', $WizardPath)
+$WizardArgs = @('run', '--no-sync', 'python', $WizardPath, '--skip-sync')
 if (-not [string]::IsNullOrWhiteSpace($Tier)) {
     $WizardArgs += @('--tier', $Tier)
 }
@@ -132,6 +133,14 @@ Push-Location -LiteralPath $RepoRoot
 try {
     # Prevent PS 5.1 from treating native stderr warnings as terminating errors.
     $ErrorActionPreference = 'Continue'
+    Write-Host "Installing Python dependencies with uv sync..." -ForegroundColor Cyan
+    & uv sync --frozen
+    $SyncCode = $LASTEXITCODE
+    if ($SyncCode -ne 0) {
+        Write-Host "uv sync --frozen failed with exit code $SyncCode." -ForegroundColor Red
+        exit $SyncCode
+    }
+
     & uv @WizardArgs
     $ExitCode = $LASTEXITCODE
 }

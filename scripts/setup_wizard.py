@@ -8,7 +8,11 @@ import subprocess
 import sys
 from pathlib import Path
 
-from local_pdf_rag.config import (
+SRC_DIR = Path(__file__).resolve().parents[1] / "src"
+if str(SRC_DIR) not in sys.path:
+    sys.path.insert(0, str(SRC_DIR))
+
+from local_pdf_rag.config import (  # noqa: E402
     DEFAULT_ACTIVE_PROFILE_PATH,
     DEFAULT_PROFILES_PATH,
     PROJECT_ROOT,

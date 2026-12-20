@@ -12,7 +12,8 @@ from pathlib import Path
 from typing import Any
 
 from local_pdf_rag.config import DEFAULT_OLLAMA_URL, load_profiles
-from local_pdf_rag.llm import OllamaClient, OllamaError, extract_citations
+from local_pdf_rag.ingest import list_pdf_files
+from local_pdf_rag.llm import OllamaClient, OllamaError, extract_citations, normalize_citation
 from local_pdf_rag.retriever import HybridRetriever, RetrievalMode
 from local_pdf_rag.store import Embedder, SearchResult, VectorStore
 
@@ -32,10 +33,9 @@ def hit_at_k(results: list[SearchResult], source: str, page: int, k: int) -> boo
 
 def citation_matches(answer_text: str, expected_source: str, expected_page: int) -> bool:
     """Return True if inline citations include the exact expected source and page."""
-    target = f"{expected_source}, p. {expected_page}".lower()
+    target = normalize_citation(f"{expected_source}, p. {expected_page}").lower()
     for citation in extract_citations(answer_text):
-        normalized = citation.replace("p. ", "p. ").lower()
-        if normalized == target:
+        if normalize_citation(citation).lower() == target:
             return True
     return False
 
@@ -45,11 +45,12 @@ def evaluate_retrieval(
     dataset: list[dict[str, Any]],
     mode: RetrievalMode = "semantic",
 ) -> dict[str, Any]:
-    """Compute Recall@3, Recall@5, and average CPU retrieval latency (ms)."""
+    """Compute Recall@1, Recall@3, Recall@5, and average CPU retrieval latency (ms)."""
     if not dataset:
         return {
             "mode": mode,
             "num_questions": 0,
+            "recall_at_1": 0.0,
             "recall_at_3": 0.0,
             "recall_at_5": 0.0,
             "avg_latency_ms": 0.0,
@@ -60,6 +61,7 @@ def evaluate_retrieval(
     # Warm up the embedder (and BM25 cache in hybrid mode) once.
     _ = retriever.retrieve(dataset[0]["question"], top_k=5, mode=mode)
 
+    hits_1 = 0
     hits_3 = 0
     hits_5 = 0
     latencies_ms: list[float] = []
@@ -75,8 +77,10 @@ def evaluate_retrieval(
         elapsed_ms = (time.perf_counter() - start) * 1000.0
         latencies_ms.append(elapsed_ms)
 
+        h1 = hit_at_k(results, expected_source, expected_page, k=1)
         h3 = hit_at_k(results, expected_source, expected_page, k=3)
         h5 = hit_at_k(results, expected_source, expected_page, k=5)
+        hits_1 += int(h1)
         hits_3 += int(h3)
         hits_5 += int(h5)
 
@@ -85,6 +89,7 @@ def evaluate_retrieval(
                 "id": row.get("id", ""),
                 "source": expected_source,
                 "page": expected_page,
+                "hit_at_1": h1,
                 "hit_at_3": h3,
                 "hit_at_5": h5,
                 "latency_ms": round(elapsed_ms, 2),
@@ -100,6 +105,7 @@ def evaluate_retrieval(
     return {
         "mode": mode,
         "num_questions": total,
+        "recall_at_1": round(hits_1 / total, 4),
         "recall_at_3": round(hits_3 / total, 4),
         "recall_at_5": round(hits_5 / total, 4),
         "avg_latency_ms": round(sum(latencies_ms) / total, 2),
@@ -114,17 +120,20 @@ def evaluate_generation(
     model: str,
     num_ctx: int = 3072,
     top_k: int = 4,
+    mode: RetrievalMode = "hybrid",
 ) -> dict[str, Any]:
     """Measure Citation Accuracy and average generation latency for a local Ollama model."""
     if not dataset:
         return {
             "model": model,
+            "mode": mode,
             "status": "skipped",
             "citation_accuracy": None,
             "avg_latency_ms": None,
             "num_questions": 0,
         }
 
+    retriever = HybridRetriever(store)
     correct = 0
     latencies_ms: list[float] = []
     errors = 0
@@ -133,7 +142,7 @@ def evaluate_generation(
         question = str(row["question"])
         expected_source = str(row["source"])
         expected_page = int(row["page"])
-        results = store.search(question, top_k=top_k)
+        results = retriever.retrieve(question, top_k=top_k, mode=mode)
 
         start = time.perf_counter()
         try:
@@ -176,7 +185,7 @@ def run_evaluation(
 
     with tempfile.TemporaryDirectory() as tmp_dir:
         store = VectorStore(data_dir=Path(tmp_dir), embedder=embedder)
-        pdf_files = sorted(p for p in docs_dir.glob("*.pdf") if p.is_file())
+        pdf_files = list_pdf_files(docs_dir)
         if not pdf_files:
             raise FileNotFoundError(f"No PDF files found in {docs_dir}")
 
@@ -244,11 +253,13 @@ def run_evaluation(
             "device": "cpu",
             "num_questions": semantic_metrics["num_questions"],
             "semantic": {
+                "recall_at_1": semantic_metrics["recall_at_1"],
                 "recall_at_3": semantic_metrics["recall_at_3"],
                 "recall_at_5": semantic_metrics["recall_at_5"],
                 "avg_latency_ms": semantic_metrics["avg_latency_ms"],
             },
             "hybrid": {
+                "recall_at_1": hybrid_metrics["recall_at_1"],
                 "recall_at_3": hybrid_metrics["recall_at_3"],
                 "recall_at_5": hybrid_metrics["recall_at_5"],
                 "avg_latency_ms": hybrid_metrics["avg_latency_ms"],
@@ -289,12 +300,14 @@ def main(argv: list[str] | None = None) -> int:
     hyb = r["hybrid"]
     print(f"Indexed {report['docs_count']} PDF(s), {report['chunks_count']} chunk(s).")
     print(
-        f"Semantic Only | Recall@3: {sem['recall_at_3']:.2%} | "
+        f"Semantic Only | Recall@1: {sem['recall_at_1']:.2%} | "
+        f"Recall@3: {sem['recall_at_3']:.2%} | "
         f"Recall@5: {sem['recall_at_5']:.2%} | "
         f"Avg CPU Latency: {sem['avg_latency_ms']:.2f} ms"
     )
     print(
-        f"Hybrid (RRF)  | Recall@3: {hyb['recall_at_3']:.2%} | "
+        f"Hybrid (RRF)  | Recall@1: {hyb['recall_at_1']:.2%} | "
+        f"Recall@3: {hyb['recall_at_3']:.2%} | "
         f"Recall@5: {hyb['recall_at_5']:.2%} | "
         f"Avg CPU Latency: {hyb['avg_latency_ms']:.2f} ms"
     )

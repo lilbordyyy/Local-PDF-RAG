@@ -53,10 +53,10 @@ def _mock_http_response(payload: dict) -> MagicMock:
 
 def test_build_prompt_enforces_strict_citations_and_fallback() -> None:
     prompt = build_prompt("What is Ohms law?", _sample_results())
-    assert "[Physics_Ch4.pdf, p. 2]" in prompt
-    assert "[Physics_Ch4.pdf, p. 5]" in prompt
+    assert '<excerpt source="Physics_Ch4.pdf" page="2">' in prompt
+    assert '<excerpt source="Physics_Ch4.pdf" page="5">' in prompt
     assert "[filename, p. X]" in prompt
-    assert NOT_FOUND_MESSAGE in prompt
+    assert "</excerpt>" in prompt
 
 
 def test_extract_citations_deduplicates_and_preserves_order() -> None:
@@ -72,7 +72,7 @@ def test_check_status_and_has_model_mocked() -> None:
     client = OllamaClient(base_url="http://localhost:11434")
     tags_payload = {"models": [{"name": "qwen2.5:3b"}, {"name": "qwen2.5:1.5b"}]}
 
-    with patch("urllib.request.urlopen", return_value=_mock_http_response(tags_payload)):
+    with patch.object(client, "_urlopen", return_value=_mock_http_response(tags_payload)):
         status = client.check_status()
 
     assert status.running is True
@@ -80,8 +80,9 @@ def test_check_status_and_has_model_mocked() -> None:
     assert client.has_model("qwen2.5:3b", status=status) is True
     assert client.has_model("qwen2.5:7b", status=status) is False
 
-    with patch(
-        "urllib.request.urlopen",
+    with patch.object(
+        client,
+        "_urlopen",
         side_effect=urllib.error.URLError("connection refused"),
     ):
         down_status = client.check_status()
@@ -99,7 +100,11 @@ def test_answer_returns_citations_when_grounded() -> None:
     results = _sample_results()
     mock_reply = {"response": "Voltage equals current times resistance [Physics_Ch4.pdf, p. 2]."}
 
-    with patch("urllib.request.urlopen", return_value=_mock_http_response(mock_reply)) as mock_open:
+    with patch.object(
+        client,
+        "_urlopen",
+        return_value=_mock_http_response(mock_reply),
+    ) as mock_open:
         result = client.answer(
             question="What is Ohms law?",
             results=results,
@@ -129,7 +134,7 @@ def test_answer_detects_not_found_response_from_model() -> None:
     client = OllamaClient()
     mock_reply = {"response": NOT_FOUND_MESSAGE}
 
-    with patch("urllib.request.urlopen", return_value=_mock_http_response(mock_reply)):
+    with patch.object(client, "_urlopen", return_value=_mock_http_response(mock_reply)):
         result = client.answer(
             question="What is photosynthesis?",
             results=_sample_results(),
@@ -145,10 +150,56 @@ def test_answer_detects_not_found_response_from_model() -> None:
 def test_generate_raises_ollama_error_on_unreachable_server() -> None:
     client = OllamaClient()
     with (
-        patch(
-            "urllib.request.urlopen",
+        patch.object(
+            client,
+            "_urlopen",
             side_effect=urllib.error.URLError("connection refused"),
         ),
         pytest.raises(OllamaError),
     ):
         client.generate(prompt="hello", model="qwen2.5:3b")
+
+
+def test_answer_separates_verified_and_unverified_citations() -> None:
+    client = OllamaClient()
+    results = _sample_results()
+    mock_reply = {
+        "response": (
+            "Voltage equals IR [Physics_Ch4.pdf, p. 2]. "
+            "Fake claim [Physics_Ch4.pdf, p. 99]."
+        )
+    }
+    with patch.object(client, "_urlopen", return_value=_mock_http_response(mock_reply)):
+        result = client.answer(
+            question="Explain voltage",
+            results=results,
+            model="qwen2.5:3b",
+        )
+    assert result.found is True
+    assert result.citations == ["Physics_Ch4.pdf, p. 2"]
+    assert result.unverified_citations == ("Physics_Ch4.pdf, p. 99",)
+
+
+def test_partial_answer_with_citations_is_not_discarded() -> None:
+    client = OllamaClient()
+    results = _sample_results()
+    mock_reply = {
+        "response": (
+            "Ohms law states V = IR [Physics_Ch4.pdf, p. 2]. "
+            "The excerpts do not contain enough information about capacitance."
+        )
+    }
+    with patch.object(client, "_urlopen", return_value=_mock_http_response(mock_reply)):
+        result = client.answer(
+            question="Ohms law and capacitance?",
+            results=results,
+            model="qwen2.5:3b",
+        )
+    assert result.found is True
+    assert "V = IR" in result.answer
+    assert result.citations == ["Physics_Ch4.pdf, p. 2"]
+
+
+def test_ollama_client_rejects_non_http_url_scheme() -> None:
+    with pytest.raises(ValueError):
+        OllamaClient(base_url="file:///etc/passwd")

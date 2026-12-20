@@ -87,3 +87,49 @@ def test_reindexing_replaces_old_chunks(tmp_path: Path) -> None:
     results = store.search("volcanoes magma", top_k=5)
     assert len(results) == 1
     assert "volcanoes" in results[0].chunk.text.lower()
+
+
+def test_empty_sources_filter_returns_empty(tmp_path: Path) -> None:
+    pdf_path = make_pdf(tmp_path / "notes.pdf", ["Kinetic energy equals half m v squared."])
+    store = VectorStore(data_dir=tmp_path / "store", embedder=FakeEmbedder())
+    store.add_pdf(pdf_path)
+    assert store.search("kinetic energy", top_k=5, sources=[]) == []
+
+
+def test_failed_reindex_preserves_existing_document(tmp_path: Path) -> None:
+    pdf_path = tmp_path / "notes.pdf"
+    make_pdf(pdf_path, ["Original saved document about inertia."])
+
+    class FailingEmbedder(FakeEmbedder):
+        def embed(self, texts: list[str]):
+            raise RuntimeError("boom")
+
+    data_dir = tmp_path / "store"
+    store = VectorStore(data_dir=data_dir, embedder=FakeEmbedder())
+    store.add_pdf(pdf_path)
+
+    failing_store = VectorStore(data_dir=data_dir, embedder=FailingEmbedder())
+    make_pdf(pdf_path, ["Updated text that fails to embed."])
+    try:
+        failing_store.add_pdf(pdf_path)
+    except RuntimeError:
+        pass
+
+    reloaded = VectorStore(data_dir=data_dir, embedder=FakeEmbedder())
+    assert reloaded.list_pdfs() == [{"source": "notes.pdf", "chunks": 1, "pages": 1}]
+    assert "inertia" in reloaded.search("inertia", top_k=3)[0].chunk.text.lower()
+
+
+def test_manifest_path_traversal_is_ignored(tmp_path: Path) -> None:
+    data_dir = tmp_path / "store"
+    lib_dir = data_dir / "library"
+    lib_dir.mkdir(parents=True)
+    outside = data_dir / "secret.json"
+    outside.write_text('{"keep": true}', encoding="utf-8")
+    (lib_dir / "manifest.json").write_text('{"evil.pdf": "../secret"}', encoding="utf-8")
+
+    store = VectorStore(data_dir=data_dir, embedder=FakeEmbedder())
+    assert store.list_pdfs() == []
+    assert store.delete_pdf("evil.pdf") is False
+    assert outside.exists()
+

@@ -31,11 +31,23 @@ PDF files --> pypdf (page text) --> chunker (450 chars, 60 overlap)
 ## Quick Start (Windows)
 
 ```powershell
-.\install.ps1
+powershell -ExecutionPolicy Bypass -File .\install.ps1
 uv run streamlit run app.py
 ```
 
-`install.ps1` checks for `uv` and `Ollama` (offers to install missing tools via `winget`, or pass `-AutoInstall`), asks for your PC tier (`1` Minimum / `2` Recommended / `3` Best), installs Python dependencies, pulls the matching model, and saves `config/hardware_profile.json`.
+`install.ps1` checks for `uv` and `Ollama` (offers to install missing tools via `winget`, or pass `-AutoInstall`), runs `uv sync --frozen`, asks for your PC tier (`1` Minimum / `2` Recommended / `3` Best), pulls the matching model, and saves `config/hardware_profile.json`.
+
+The first time you index a PDF, `all-MiniLM-L6-v2` (~90 MB) is downloaded once from Hugging Face and cached locally. After that, indexing and search run offline.
+
+## Quick Start (Linux / macOS)
+
+Requires [uv](https://docs.astral.sh/uv/) and [Ollama](https://ollama.com/download).
+
+```bash
+uv sync --frozen
+uv run python scripts/setup_wizard.py --skip-sync
+uv run streamlit run app.py
+```
 
 | Tier | Target Hardware | Model | Approx. Memory | `num_ctx` | `top_k` |
 | :--- | :--- | :--- | :--- | :--- | :--- |
@@ -73,7 +85,7 @@ uv run local-pdf-rag delete Physics_Ch4.pdf
 
 Data is stored locally in `data/library/` (per-PDF chunk metadata and vectors) and `data/index/` (FAISS index).
 
-## Benchmarks
+## Smoke Benchmark
 
 Run the evaluation harness yourself:
 
@@ -81,19 +93,19 @@ Run the evaluation harness yourself:
 uv run python eval/run_eval.py
 ```
 
-Verified results on 2 synthetic study PDFs (`physics_mechanics.pdf`, `intro_statistics.pdf`, 16 chunks, 20 Q&A pairs including exact-term and formula queries) recorded in `eval/results.json`:
+Small smoke benchmark on 2 synthetic study PDFs (`physics_mechanics.pdf`, `intro_statistics.pdf`, 16 chunks, 20 Q&A pairs) recorded in `eval/results.json`. Because 16 chunks is small, treat this as a regression check rather than a large-corpus accuracy benchmark.
 
-| Retrieval Mode | Recall@3 | Recall@5 | Avg CPU Latency |
-| :--- | :--- | :--- | :--- |
-| Semantic Only (FAISS, `all-MiniLM-L6-v2`) | `100.00%` | `100.00%` | `5.64 ms` |
-| Hybrid (BM25 + FAISS RRF) | `100.00%` | `100.00%` | `5.74 ms` |
+| Retrieval Mode | Recall@1 | Recall@3 | Recall@5 | Avg CPU Latency |
+| :--- | :--- | :--- | :--- | :--- |
+| Semantic Only (FAISS, `all-MiniLM-L6-v2`) | `95.00%` | `100.00%` | `100.00%` | `4.80 ms` |
+| Hybrid (BM25Plus + FAISS RRF) | `95.00%` | `100.00%` | `100.00%` | `4.98 ms` |
 
 | Generation Model | Citation Accuracy | Avg Latency | Notes |
 | :--- | :--- | :--- | :--- |
 | `qwen2.5:1.5b` | Pending | Pending | Ollama not running on benchmark PC |
 | `qwen2.5:3b` | Pending | Pending | Ollama not running on benchmark PC |
 
-Hybrid retrieval adds roughly `0.10 ms` per query on this corpus while preserving exact symbol and formula matching alongside semantic search. On larger corpora with overlapping terminology, hybrid RRF prevents exact identifiers from being buried by general paraphrases.
+Hybrid retrieval adds roughly `0.18 ms` per query on this corpus while preserving exact symbol, Unicode/Greek, and formula matching alongside semantic search.
 
 ## Tests and Linting
 

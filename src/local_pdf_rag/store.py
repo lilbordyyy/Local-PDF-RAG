@@ -3,8 +3,11 @@
 from __future__ import annotations
 
 import hashlib
+import io
 import json
+import os
 import re
+import tempfile
 from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import Protocol
@@ -13,6 +16,8 @@ import faiss
 import numpy as np
 
 from local_pdf_rag.ingest import Chunk, ingest_pdf
+
+SAFE_ID_PATTERN = re.compile(r"^[A-Za-z0-9._-]+$")
 
 
 class Embedder(Protocol):
@@ -36,10 +41,35 @@ def _normalize_vectors(vectors: np.ndarray) -> np.ndarray:
 
 
 def _make_safe_id(source: str) -> str:
-    """Build a filesystem-safe, collision-resistant ID for a PDF filename."""
+    """Build a filesystem-safe, length-capped ID for a PDF filename."""
     stem = re.sub(r"[^A-Za-z0-9._-]+", "_", source).strip("._-") or "document"
+    stem = stem[:80].rstrip("._-") or "document"
     digest = hashlib.sha256(source.encode("utf-8")).hexdigest()[:12]
     return f"{stem}_{digest}"
+
+
+def _atomic_write_bytes(path: Path, data: bytes) -> None:
+    """Atomically write bytes to path using a temp file in the same directory."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fd, tmp_name = tempfile.mkstemp(dir=str(path.parent), suffix=".tmp")
+    tmp_path = Path(tmp_name)
+    try:
+        with os.fdopen(fd, "wb") as handle:
+            handle.write(data)
+        os.replace(tmp_path, path)
+    finally:
+        if tmp_path.exists():
+            tmp_path.unlink(missing_ok=True)
+
+
+def _atomic_write_text(path: Path, text: str) -> None:
+    _atomic_write_bytes(path, text.encode("utf-8"))
+
+
+def _save_npy_atomic(path: Path, array: np.ndarray) -> None:
+    buf = io.BytesIO()
+    np.save(buf, array)
+    _atomic_write_bytes(path, buf.getvalue())
 
 
 class SentenceTransformerEmbedder:
@@ -79,7 +109,7 @@ class SearchResult:
 
 
 class VectorStore:
-    """Persistent FAISS store with per-PDF library files and source filtering."""
+    """Persistent FAISS store with atomic writes, per-PDF files, and source filtering."""
 
     def __init__(self, data_dir: Path | str = "data", embedder: Embedder | None = None) -> None:
         self.data_dir = Path(data_dir)
@@ -94,6 +124,7 @@ class VectorStore:
         self._index: faiss.IndexFlatIP | None = None
         self._chunks: list[Chunk] = []
         self._revision: int = 0
+        self._manifest_mtime_ns: int | None = None
 
         self._load()
 
@@ -107,21 +138,63 @@ class VectorStore:
         """Monotonic counter bumped whenever the index changes."""
         return self._revision
 
+    def _safe_library_path(self, safe_id: str, suffix: str) -> Path | None:
+        """Validate safe_id and ensure resolved path stays inside library_dir."""
+        if not SAFE_ID_PATTERN.match(safe_id) or ".." in safe_id:
+            return None
+        lib_resolved = self.library_dir.resolve()
+        candidate = (self.library_dir / f"{safe_id}{suffix}").resolve()
+        if candidate.parent != lib_resolved:
+            return None
+        return candidate
+
+    def _get_manifest_mtime(self) -> int | None:
+        try:
+            return self.manifest_path.stat().st_mtime_ns
+        except OSError:
+            return None
+
+    def reload(self, force: bool = False) -> bool:
+        """Reload store state from disk if manifest.json changed externally."""
+        current_mtime = self._get_manifest_mtime()
+        if not force and current_mtime == self._manifest_mtime_ns:
+            return False
+        self._load()
+        return True
+
     def _load(self) -> None:
-        """Load persisted manifest, chunks metadata, and FAISS index if present."""
+        """Load persisted manifest, chunks metadata, and FAISS index safely."""
+        self._manifest = {}
+        self._chunks = []
+        self._index = None
+
         if self.manifest_path.exists():
             raw_manifest = json.loads(self.manifest_path.read_text(encoding="utf-8"))
             if isinstance(raw_manifest, dict):
-                self._manifest = {str(k): str(v) for k, v in raw_manifest.items()}
+                self._manifest = {
+                    str(k): str(v)
+                    for k, v in raw_manifest.items()
+                    if SAFE_ID_PATTERN.match(str(v)) and ".." not in str(v)
+                }
 
         if self.chunks_path.exists():
             raw_chunks = json.loads(self.chunks_path.read_text(encoding="utf-8"))
             self._chunks = [Chunk(**item) for item in raw_chunks]
 
         if self.faiss_index_path.exists():
-            self._index = faiss.read_index(str(self.faiss_index_path))
+            raw_bytes = self.faiss_index_path.read_bytes()
+            if raw_bytes:
+                buf = np.frombuffer(raw_bytes, dtype=np.uint8)
+                self._index = faiss.deserialize_index(buf)
+
+        self._manifest_mtime_ns = self._get_manifest_mtime()
+
+        if self._index is not None and len(self._chunks) != self._index.ntotal:
+            self._rebuild_index()
+        elif self._index is None and self._manifest:
+            self._rebuild_index()
         else:
-            self._index = None
+            self._revision += 1
 
     def _ensure_dirs(self) -> None:
         self.library_dir.mkdir(parents=True, exist_ok=True)
@@ -129,27 +202,30 @@ class VectorStore:
 
     def _save_manifest(self) -> None:
         self._ensure_dirs()
-        self.manifest_path.write_text(
+        _atomic_write_text(
+            self.manifest_path,
             json.dumps(self._manifest, indent=2, sort_keys=True),
-            encoding="utf-8",
         )
+        self._manifest_mtime_ns = self._get_manifest_mtime()
 
     def _remove_library_files(self, safe_id: str) -> None:
         for suffix in (".json", ".npy"):
-            path = self.library_dir / f"{safe_id}{suffix}"
-            if path.exists():
+            path = self._safe_library_path(safe_id, suffix)
+            if path is not None and path.exists():
                 path.unlink()
 
     def _rebuild_index(self) -> None:
-        """Rebuild the unified FAISS index and chunk list from library files."""
+        """Rebuild and atomically persist the unified FAISS index and chunk list."""
         self._ensure_dirs()
         all_chunks: list[Chunk] = []
         embedding_blocks: list[np.ndarray] = []
 
         for source in sorted(self._manifest):
             safe_id = self._manifest[source]
-            meta_path = self.library_dir / f"{safe_id}.json"
-            vec_path = self.library_dir / f"{safe_id}.npy"
+            meta_path = self._safe_library_path(safe_id, ".json")
+            vec_path = self._safe_library_path(safe_id, ".npy")
+            if meta_path is None or vec_path is None:
+                continue
             if not meta_path.exists() or not vec_path.exists():
                 continue
 
@@ -168,22 +244,23 @@ class VectorStore:
             self._revision += 1
             if self.faiss_index_path.exists():
                 self.faiss_index_path.unlink()
-            self.chunks_path.write_text("[]", encoding="utf-8")
+            _atomic_write_text(self.chunks_path, "[]")
             return
 
         matrix = np.ascontiguousarray(np.vstack(embedding_blocks), dtype=np.float32)
         index = faiss.IndexFlatIP(matrix.shape[1])
         index.add(matrix)
 
+        serialized = faiss.serialize_index(index).tobytes()
+        _atomic_write_bytes(self.faiss_index_path, serialized)
+        _atomic_write_text(
+            self.chunks_path,
+            json.dumps([asdict(chunk) for chunk in all_chunks], indent=2),
+        )
+
         self._index = index
         self._chunks = all_chunks
         self._revision += 1
-
-        faiss.write_index(index, str(self.faiss_index_path))
-        self.chunks_path.write_text(
-            json.dumps([asdict(chunk) for chunk in all_chunks], indent=2),
-            encoding="utf-8",
-        )
 
     def add_pdf(self, pdf_path: Path | str, chunk_size: int = 450, overlap: int = 60) -> int:
         """Ingest a PDF file and add its chunks to the persistent store."""
@@ -192,24 +269,30 @@ class VectorStore:
         return self.add_chunks(path.name, chunks)
 
     def add_chunks(self, source: str, chunks: list[Chunk]) -> int:
-        """Add or replace all chunks for a single PDF source."""
+        """Atomically add or replace all chunks for a single PDF source."""
+        self.reload()
         self._ensure_dirs()
 
-        existing_id = self._manifest.pop(source, None)
-        if existing_id is not None:
-            self._remove_library_files(existing_id)
-
         if not chunks:
-            self._save_manifest()
-            self._rebuild_index()
+            old_id = self._manifest.pop(source, None)
+            if old_id is not None:
+                self._save_manifest()
+                self._rebuild_index()
+                self._remove_library_files(old_id)
             return 0
 
+        # Compute and validate embeddings BEFORE mutating manifest or deleting old files.
         texts = [chunk.text for chunk in chunks]
         vectors = _normalize_vectors(self.embedder.embed(texts))
         if vectors.shape[0] != len(chunks):
             raise ValueError("Embedder returned a different number of vectors than chunks")
 
         safe_id = _make_safe_id(source)
+        meta_path = self._safe_library_path(safe_id, ".json")
+        vec_path = self._safe_library_path(safe_id, ".npy")
+        if meta_path is None or vec_path is None:
+            raise ValueError(f"Unsafe library identifier generated for: {source}")
+
         pages = sorted({chunk.page for chunk in chunks})
         meta = {
             "source": source,
@@ -217,35 +300,38 @@ class VectorStore:
             "chunks": [asdict(chunk) for chunk in chunks],
         }
 
-        (self.library_dir / f"{safe_id}.json").write_text(
-            json.dumps(meta, indent=2),
-            encoding="utf-8",
-        )
-        np.save(self.library_dir / f"{safe_id}.npy", vectors)
+        _atomic_write_text(meta_path, json.dumps(meta, indent=2))
+        _save_npy_atomic(vec_path, vectors)
 
+        old_id = self._manifest.get(source)
         self._manifest[source] = safe_id
         self._save_manifest()
         self._rebuild_index()
+
+        if old_id is not None and old_id != safe_id:
+            self._remove_library_files(old_id)
         return len(chunks)
 
     def delete_pdf(self, source: str) -> bool:
         """Remove a PDF and its vectors from the library and rebuild the index."""
+        self.reload()
         safe_id = self._manifest.pop(source, None)
         if safe_id is None:
             return False
 
-        self._remove_library_files(safe_id)
         self._save_manifest()
         self._rebuild_index()
+        self._remove_library_files(safe_id)
         return True
 
     def list_pdfs(self) -> list[dict[str, str | int]]:
         """Return sorted summary entries for all indexed PDFs."""
+        self.reload()
         items: list[dict[str, str | int]] = []
         for source in sorted(self._manifest):
             safe_id = self._manifest[source]
-            meta_path = self.library_dir / f"{safe_id}.json"
-            if not meta_path.exists():
+            meta_path = self._safe_library_path(safe_id, ".json")
+            if meta_path is None or not meta_path.exists():
                 continue
             meta = json.loads(meta_path.read_text(encoding="utf-8"))
             items.append(
@@ -264,6 +350,7 @@ class VectorStore:
         sources: list[str] | None = None,
     ) -> list[SearchResult]:
         """Return top-k matching chunks ordered by cosine similarity."""
+        self.reload()
         if (
             self._index is None
             or self._index.ntotal == 0
@@ -272,7 +359,13 @@ class VectorStore:
         ):
             return []
 
-        allowed_sources = set(sources) if sources else None
+        if sources is not None:
+            allowed_sources = set(sources)
+            if not allowed_sources:
+                return []
+        else:
+            allowed_sources = None
+
         query_vec = _normalize_vectors(self.embedder.embed([query]))
         k = self._index.ntotal if allowed_sources is not None else min(top_k, self._index.ntotal)
 
