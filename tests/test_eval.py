@@ -74,7 +74,8 @@ def test_run_evaluation_offline_with_fake_embedder(tmp_path: Path) -> None:
     )
     assert report["docs_count"] == 2
     assert report["retrieval"]["num_questions"] == 2
-    assert report["retrieval"]["recall_at_3"] == 1.0
-    assert report["retrieval"]["recall_at_5"] == 1.0
-    assert report["retrieval"]["avg_latency_ms"] >= 0.0
+    for mode in ("semantic", "hybrid"):
+        assert report["retrieval"][mode]["recall_at_3"] == 1.0
+        assert report["retrieval"][mode]["recall_at_5"] == 1.0
+        assert report["retrieval"][mode]["avg_latency_ms"] >= 0.0
     assert report["generation"] == []

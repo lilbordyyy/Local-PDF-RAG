@@ -6,6 +6,7 @@ import argparse
 from collections.abc import Sequence
 from pathlib import Path
 
+from local_pdf_rag.retriever import HybridRetriever
 from local_pdf_rag.store import VectorStore
 
 
@@ -34,6 +35,12 @@ def _build_parser() -> argparse.ArgumentParser:
         help="Storage directory (default: data).",
     )
     query_parser.add_argument("--top-k", type=int, default=5, help="Maximum number of results.")
+    query_parser.add_argument(
+        "--mode",
+        choices=("hybrid", "semantic"),
+        default="hybrid",
+        help="Retrieval mode: hybrid (BM25 + FAISS RRF) or semantic (FAISS only).",
+    )
     query_parser.add_argument(
         "--source",
         action="append",
@@ -87,7 +94,13 @@ def main(argv: Sequence[str] | None = None) -> int:
         return 0
 
     if args.command == "query":
-        results = store.search(args.question, top_k=args.top_k, sources=args.sources)
+        retriever = HybridRetriever(store)
+        results = retriever.retrieve(
+            args.question,
+            top_k=args.top_k,
+            mode=args.mode,
+            sources=args.sources,
+        )
         if not results:
             print("No matching chunks found.")
             return 0

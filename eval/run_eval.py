@@ -13,6 +13,7 @@ from typing import Any
 
 from local_pdf_rag.config import DEFAULT_OLLAMA_URL, load_profiles
 from local_pdf_rag.llm import OllamaClient, OllamaError, extract_citations
+from local_pdf_rag.retriever import HybridRetriever, RetrievalMode
 from local_pdf_rag.store import Embedder, SearchResult, VectorStore
 
 EVAL_DIR = Path(__file__).resolve().parent
@@ -42,10 +43,12 @@ def citation_matches(answer_text: str, expected_source: str, expected_page: int)
 def evaluate_retrieval(
     store: VectorStore,
     dataset: list[dict[str, Any]],
+    mode: RetrievalMode = "semantic",
 ) -> dict[str, Any]:
     """Compute Recall@3, Recall@5, and average CPU retrieval latency (ms)."""
     if not dataset:
         return {
+            "mode": mode,
             "num_questions": 0,
             "recall_at_3": 0.0,
             "recall_at_5": 0.0,
@@ -53,8 +56,9 @@ def evaluate_retrieval(
             "per_question": [],
         }
 
-    # Warm up the embedder once so first-query model load time is excluded.
-    _ = store.search(dataset[0]["question"], top_k=5)
+    retriever = HybridRetriever(store)
+    # Warm up the embedder (and BM25 cache in hybrid mode) once.
+    _ = retriever.retrieve(dataset[0]["question"], top_k=5, mode=mode)
 
     hits_3 = 0
     hits_5 = 0
@@ -67,7 +71,7 @@ def evaluate_retrieval(
         expected_page = int(row["page"])
 
         start = time.perf_counter()
-        results = store.search(question, top_k=5)
+        results = retriever.retrieve(question, top_k=5, mode=mode)
         elapsed_ms = (time.perf_counter() - start) * 1000.0
         latencies_ms.append(elapsed_ms)
 
@@ -94,6 +98,7 @@ def evaluate_retrieval(
 
     total = len(dataset)
     return {
+        "mode": mode,
         "num_questions": total,
         "recall_at_3": round(hits_3 / total, 4),
         "recall_at_5": round(hits_5 / total, 4),
@@ -179,7 +184,8 @@ def run_evaluation(
         total_chunks = sum(store.add_pdf(pdf_file) for pdf_file in pdf_files)
         index_time_ms = round((time.perf_counter() - index_start) * 1000.0, 2)
 
-        retrieval_metrics = evaluate_retrieval(store, dataset)
+        semantic_metrics = evaluate_retrieval(store, dataset, mode="semantic")
+        hybrid_metrics = evaluate_retrieval(store, dataset, mode="hybrid")
 
         generation_results: list[dict[str, Any]] = []
         ollama_available = False
@@ -234,16 +240,26 @@ def run_evaluation(
         "chunks_count": total_chunks,
         "index_time_ms": index_time_ms,
         "retrieval": {
-            "mode": "vector_cpu",
             "embedding_model": "all-MiniLM-L6-v2",
-            "num_questions": retrieval_metrics["num_questions"],
-            "recall_at_3": retrieval_metrics["recall_at_3"],
-            "recall_at_5": retrieval_metrics["recall_at_5"],
-            "avg_latency_ms": retrieval_metrics["avg_latency_ms"],
+            "device": "cpu",
+            "num_questions": semantic_metrics["num_questions"],
+            "semantic": {
+                "recall_at_3": semantic_metrics["recall_at_3"],
+                "recall_at_5": semantic_metrics["recall_at_5"],
+                "avg_latency_ms": semantic_metrics["avg_latency_ms"],
+            },
+            "hybrid": {
+                "recall_at_3": hybrid_metrics["recall_at_3"],
+                "recall_at_5": hybrid_metrics["recall_at_5"],
+                "avg_latency_ms": hybrid_metrics["avg_latency_ms"],
+            },
         },
         "ollama_available": ollama_available,
         "generation": generation_results,
-        "details": retrieval_metrics["per_question"],
+        "details": {
+            "semantic": semantic_metrics["per_question"],
+            "hybrid": hybrid_metrics["per_question"],
+        },
     }
 
 
@@ -269,11 +285,18 @@ def main(argv: list[str] | None = None) -> int:
     output_path.write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
 
     r = report["retrieval"]
+    sem = r["semantic"]
+    hyb = r["hybrid"]
     print(f"Indexed {report['docs_count']} PDF(s), {report['chunks_count']} chunk(s).")
     print(
-        f"Recall@3: {r['recall_at_3']:.2%} | "
-        f"Recall@5: {r['recall_at_5']:.2%} | "
-        f"Avg CPU Latency: {r['avg_latency_ms']:.2f} ms"
+        f"Semantic Only | Recall@3: {sem['recall_at_3']:.2%} | "
+        f"Recall@5: {sem['recall_at_5']:.2%} | "
+        f"Avg CPU Latency: {sem['avg_latency_ms']:.2f} ms"
+    )
+    print(
+        f"Hybrid (RRF)  | Recall@3: {hyb['recall_at_3']:.2%} | "
+        f"Recall@5: {hyb['recall_at_5']:.2%} | "
+        f"Avg CPU Latency: {hyb['avg_latency_ms']:.2f} ms"
     )
     for gen in report["generation"]:
         print(f"Generation [{gen['model']}]: {gen['status']}")

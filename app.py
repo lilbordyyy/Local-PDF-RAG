@@ -16,6 +16,7 @@ from local_pdf_rag.config import (
     save_active_profile,
 )
 from local_pdf_rag.llm import OllamaClient, OllamaError
+from local_pdf_rag.retriever import HybridRetriever, RetrievalMode
 from local_pdf_rag.store import VectorStore
 
 TIER_ORDER = ("minimum", "recommended", "best")
@@ -25,6 +26,12 @@ def _get_store() -> VectorStore:
     if "vector_store" not in st.session_state:
         st.session_state["vector_store"] = VectorStore(data_dir=DEFAULT_DATA_DIR)
     return st.session_state["vector_store"]
+
+
+def _get_retriever(store: VectorStore) -> HybridRetriever:
+    if "retriever" not in st.session_state:
+        st.session_state["retriever"] = HybridRetriever(store)
+    return st.session_state["retriever"]
 
 
 def _ordered_profile_keys(profiles: dict) -> list[str]:
@@ -48,6 +55,7 @@ def main() -> None:
     st.caption("Local offline PDF Q&A with exact page citations.")
 
     store = _get_store()
+    retriever = _get_retriever(store)
     profiles = load_profiles()
     active_profile = load_active_profile(DEFAULT_ACTIVE_PROFILE_PATH)
     client = OllamaClient(base_url=DEFAULT_OLLAMA_URL)
@@ -90,6 +98,14 @@ def main() -> None:
             min_value=1,
             max_value=8,
             value=min(max(active_profile.top_k, 1), 8),
+        )
+        mode_label = st.radio(
+            "Retrieval mode",
+            options=["Hybrid (BM25 + Semantic)", "Semantic Only"],
+            index=0,
+        )
+        retrieval_mode: RetrievalMode = (
+            "hybrid" if mode_label.startswith("Hybrid") else "semantic"
         )
 
         st.divider()
@@ -155,9 +171,10 @@ def main() -> None:
             )
         else:
             with st.spinner("Searching library and generating grounded answer..."):
-                results = store.search(
+                results = retriever.retrieve(
                     question,
                     top_k=top_k,
+                    mode=retrieval_mode,
                     sources=selected_sources,
                 )
                 try:
