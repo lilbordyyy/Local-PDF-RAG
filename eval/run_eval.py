@@ -1,0 +1,285 @@
+"""Evaluation harness for retrieval recall, CPU latency, and citation accuracy."""
+
+from __future__ import annotations
+
+import argparse
+import json
+import sys
+import tempfile
+import time
+from datetime import UTC, datetime
+from pathlib import Path
+from typing import Any
+
+from local_pdf_rag.config import DEFAULT_OLLAMA_URL, load_profiles
+from local_pdf_rag.llm import OllamaClient, OllamaError, extract_citations
+from local_pdf_rag.store import Embedder, SearchResult, VectorStore
+
+EVAL_DIR = Path(__file__).resolve().parent
+DEFAULT_DOCS_DIR = EVAL_DIR / "sample_docs"
+DEFAULT_DATASET_PATH = EVAL_DIR / "qa_dataset.json"
+DEFAULT_RESULTS_PATH = EVAL_DIR / "results.json"
+
+
+def hit_at_k(results: list[SearchResult], source: str, page: int, k: int) -> bool:
+    """Return True if (source, page) appears in the top-k retrieved results."""
+    return any(
+        item.chunk.source == source and item.chunk.page == page
+        for item in results[:k]
+    )
+
+
+def citation_matches(answer_text: str, expected_source: str, expected_page: int) -> bool:
+    """Return True if inline citations include the exact expected source and page."""
+    target = f"{expected_source}, p. {expected_page}".lower()
+    for citation in extract_citations(answer_text):
+        normalized = citation.replace("p. ", "p. ").lower()
+        if normalized == target:
+            return True
+    return False
+
+
+def evaluate_retrieval(
+    store: VectorStore,
+    dataset: list[dict[str, Any]],
+) -> dict[str, Any]:
+    """Compute Recall@3, Recall@5, and average CPU retrieval latency (ms)."""
+    if not dataset:
+        return {
+            "num_questions": 0,
+            "recall_at_3": 0.0,
+            "recall_at_5": 0.0,
+            "avg_latency_ms": 0.0,
+            "per_question": [],
+        }
+
+    # Warm up the embedder once so first-query model load time is excluded.
+    _ = store.search(dataset[0]["question"], top_k=5)
+
+    hits_3 = 0
+    hits_5 = 0
+    latencies_ms: list[float] = []
+    details: list[dict[str, Any]] = []
+
+    for row in dataset:
+        question = str(row["question"])
+        expected_source = str(row["source"])
+        expected_page = int(row["page"])
+
+        start = time.perf_counter()
+        results = store.search(question, top_k=5)
+        elapsed_ms = (time.perf_counter() - start) * 1000.0
+        latencies_ms.append(elapsed_ms)
+
+        h3 = hit_at_k(results, expected_source, expected_page, k=3)
+        h5 = hit_at_k(results, expected_source, expected_page, k=5)
+        hits_3 += int(h3)
+        hits_5 += int(h5)
+
+        details.append(
+            {
+                "id": row.get("id", ""),
+                "source": expected_source,
+                "page": expected_page,
+                "hit_at_3": h3,
+                "hit_at_5": h5,
+                "latency_ms": round(elapsed_ms, 2),
+                "top_result": (
+                    f"{results[0].chunk.source}, p. {results[0].chunk.page}"
+                    if results
+                    else None
+                ),
+            }
+        )
+
+    total = len(dataset)
+    return {
+        "num_questions": total,
+        "recall_at_3": round(hits_3 / total, 4),
+        "recall_at_5": round(hits_5 / total, 4),
+        "avg_latency_ms": round(sum(latencies_ms) / total, 2),
+        "per_question": details,
+    }
+
+
+def evaluate_generation(
+    store: VectorStore,
+    dataset: list[dict[str, Any]],
+    client: OllamaClient,
+    model: str,
+    num_ctx: int = 3072,
+    top_k: int = 4,
+) -> dict[str, Any]:
+    """Measure Citation Accuracy and average generation latency for a local Ollama model."""
+    if not dataset:
+        return {
+            "model": model,
+            "status": "skipped",
+            "citation_accuracy": None,
+            "avg_latency_ms": None,
+            "num_questions": 0,
+        }
+
+    correct = 0
+    latencies_ms: list[float] = []
+    errors = 0
+
+    for row in dataset:
+        question = str(row["question"])
+        expected_source = str(row["source"])
+        expected_page = int(row["page"])
+        results = store.search(question, top_k=top_k)
+
+        start = time.perf_counter()
+        try:
+            answer = client.answer(
+                question=question,
+                results=results,
+                model=model,
+                num_ctx=num_ctx,
+            )
+            elapsed_ms = (time.perf_counter() - start) * 1000.0
+            latencies_ms.append(elapsed_ms)
+            if answer.found and citation_matches(answer.answer, expected_source, expected_page):
+                correct += 1
+        except OllamaError:
+            errors += 1
+
+    total = len(dataset)
+    avg_latency = round(sum(latencies_ms) / len(latencies_ms), 2) if latencies_ms else None
+    return {
+        "model": model,
+        "status": "ok" if errors == 0 else "partial_errors",
+        "num_questions": total,
+        "errors": errors,
+        "citation_accuracy": round(correct / total, 4),
+        "avg_latency_ms": avg_latency,
+    }
+
+
+def run_evaluation(
+    docs_dir: Path = DEFAULT_DOCS_DIR,
+    dataset_path: Path = DEFAULT_DATASET_PATH,
+    embedder: Embedder | None = None,
+    ollama_url: str = DEFAULT_OLLAMA_URL,
+    models: list[str] | None = None,
+    skip_llm: bool = False,
+) -> dict[str, Any]:
+    """Run full retrieval evaluation and optional Ollama model evaluation."""
+    dataset = json.loads(dataset_path.read_text(encoding="utf-8"))
+    profiles = load_profiles()
+
+    with tempfile.TemporaryDirectory() as tmp_dir:
+        store = VectorStore(data_dir=Path(tmp_dir), embedder=embedder)
+        pdf_files = sorted(p for p in docs_dir.glob("*.pdf") if p.is_file())
+        if not pdf_files:
+            raise FileNotFoundError(f"No PDF files found in {docs_dir}")
+
+        index_start = time.perf_counter()
+        total_chunks = sum(store.add_pdf(pdf_file) for pdf_file in pdf_files)
+        index_time_ms = round((time.perf_counter() - index_start) * 1000.0, 2)
+
+        retrieval_metrics = evaluate_retrieval(store, dataset)
+
+        generation_results: list[dict[str, Any]] = []
+        ollama_available = False
+        if not skip_llm:
+            client = OllamaClient(base_url=ollama_url)
+            status = client.check_status()
+            ollama_available = status.running
+            target_models = models or [
+                profiles["minimum"].model,
+                profiles["recommended"].model,
+            ]
+            if status.running:
+                for model in target_models:
+                    if client.has_model(model, status=status):
+                        matched_profile = next(
+                            (p for p in profiles.values() if p.model == model),
+                            profiles["recommended"],
+                        )
+                        generation_results.append(
+                            evaluate_generation(
+                                store=store,
+                                dataset=dataset,
+                                client=client,
+                                model=model,
+                                num_ctx=matched_profile.num_ctx,
+                                top_k=matched_profile.top_k,
+                            )
+                        )
+                    else:
+                        generation_results.append(
+                            {
+                                "model": model,
+                                "status": "pending_model_not_pulled",
+                                "citation_accuracy": None,
+                                "avg_latency_ms": None,
+                            }
+                        )
+            else:
+                for model in target_models:
+                    generation_results.append(
+                        {
+                            "model": model,
+                            "status": "pending_ollama_not_running",
+                            "citation_accuracy": None,
+                            "avg_latency_ms": None,
+                        }
+                    )
+
+    return {
+        "timestamp_utc": datetime.now(UTC).isoformat(),
+        "docs_count": len(pdf_files),
+        "chunks_count": total_chunks,
+        "index_time_ms": index_time_ms,
+        "retrieval": {
+            "mode": "vector_cpu",
+            "embedding_model": "all-MiniLM-L6-v2",
+            "num_questions": retrieval_metrics["num_questions"],
+            "recall_at_3": retrieval_metrics["recall_at_3"],
+            "recall_at_5": retrieval_metrics["recall_at_5"],
+            "avg_latency_ms": retrieval_metrics["avg_latency_ms"],
+        },
+        "ollama_available": ollama_available,
+        "generation": generation_results,
+        "details": retrieval_metrics["per_question"],
+    }
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description="Run local-pdf-rag evaluation benchmark.")
+    parser.add_argument("--docs-dir", default=str(DEFAULT_DOCS_DIR))
+    parser.add_argument("--dataset", default=str(DEFAULT_DATASET_PATH))
+    parser.add_argument("--output", default=str(DEFAULT_RESULTS_PATH))
+    parser.add_argument("--ollama-url", default=DEFAULT_OLLAMA_URL)
+    parser.add_argument("--models", nargs="*", default=None)
+    parser.add_argument("--skip-llm", action="store_true")
+    args = parser.parse_args(argv)
+
+    report = run_evaluation(
+        docs_dir=Path(args.docs_dir),
+        dataset_path=Path(args.dataset),
+        ollama_url=args.ollama_url,
+        models=args.models,
+        skip_llm=args.skip_llm,
+    )
+    output_path = Path(args.output)
+    output_path.parent.mkdir(parents=True, exist_ok=True)
+    output_path.write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
+
+    r = report["retrieval"]
+    print(f"Indexed {report['docs_count']} PDF(s), {report['chunks_count']} chunk(s).")
+    print(
+        f"Recall@3: {r['recall_at_3']:.2%} | "
+        f"Recall@5: {r['recall_at_5']:.2%} | "
+        f"Avg CPU Latency: {r['avg_latency_ms']:.2f} ms"
+    )
+    for gen in report["generation"]:
+        print(f"Generation [{gen['model']}]: {gen['status']}")
+    print(f"Saved results to {output_path}")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main(sys.argv[1:]))

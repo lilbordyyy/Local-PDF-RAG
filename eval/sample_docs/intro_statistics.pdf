@@ -1,0 +1,99 @@
+%PDF-1.4
+1 0 obj
+<< /Type /Catalog /Pages 2 0 R >>
+endobj
+2 0 obj
+<< /Type /Pages /Kids [5 0 R 7 0 R 9 0 R 11 0 R] /Count 4 >>
+endobj
+3 0 obj
+<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>
+endobj
+4 0 obj
+<< /Length 584 >>
+stream
+BT
+/F1 12 Tf
+72 720 Td
+14 TL
+(Unit 1: Measures of Center and Spread) Tj T*
+(The arithmetic mean sums all observations and divides by the count n.) Tj T*
+(The median is the middle value when observations are sorted in ascending order. The median is preferred over the arithmetic mean when a dataset is skewed or contains strong outliers because extreme values pull the mean away from a typical value.) Tj T*
+(The range equals maximum minus minimum. The interquartile range \(IQR\) measures the spread of the middle 50 percent of ordered data and is computed as IQR = Q3 - Q1.) Tj T*
+ET
+endstream
+endobj
+5 0 obj
+<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 3 0 R >> >> /Contents 4 0 R >>
+endobj
+6 0 obj
+<< /Length 628 >>
+stream
+BT
+/F1 12 Tf
+72 720 Td
+14 TL
+(Unit 2: Variance, Standard Deviation, and Z-Scores) Tj T*
+(Population variance divides the sum of squared deviations from the mean by N.) Tj T*
+(Sample variance divides the sum of squared deviations by n - 1 instead of n. Using n - 1, known as Bessels correction, reduces bias when estimating population variance from a sample.) Tj T*
+(Standard deviation is the square root of variance and shares the same units as the data.) Tj T*
+(A z-score is calculated as z = \(x - mean\) / standard_deviation. It represents how many standard deviations an observation x lies above or below the mean.) Tj T*
+ET
+endstream
+endobj
+7 0 obj
+<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 3 0 R >> >> /Contents 6 0 R >>
+endobj
+8 0 obj
+<< /Length 617 >>
+stream
+BT
+/F1 12 Tf
+72 720 Td
+14 TL
+(Unit 3: Normal Distribution and Probability Rules) Tj T*
+(A normal distribution is symmetric and bell-shaped around its mean.) Tj T*
+(According to the empirical rule \(68-95-99.7 rule\), about 68 percent of observations lie within one standard deviation of the mean, approximately 95 percent fall within two standard deviations, and about 99.7 percent fall within three standard deviations.) Tj T*
+(Two events A and B are independent if the occurrence of one does not change the probability of the other. The formal condition for independence is P\(A and B\) = P\(A\) * P\(B\).) Tj T*
+ET
+endstream
+endobj
+9 0 obj
+<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 3 0 R >> >> /Contents 8 0 R >>
+endobj
+10 0 obj
+<< /Length 715 >>
+stream
+BT
+/F1 12 Tf
+72 720 Td
+14 TL
+(Unit 4: Hypothesis Testing Fundamentals) Tj T*
+(Hypothesis testing starts with a null hypothesis H0 representing no effect or no difference, and an alternative hypothesis H1 representing the claim under investigation.) Tj T*
+(A Type I error occurs when you reject the null hypothesis even though it is actually true \(a false positive\). The maximum probability of a Type I error is the significance level alpha.) Tj T*
+(A Type II error occurs when you fail to reject a false null hypothesis \(a false negative\).) Tj T*
+(When the p-value is less than the significance level alpha, the observed result is unlikely under the null hypothesis, so you reject the null hypothesis.) Tj T*
+ET
+endstream
+endobj
+11 0 obj
+<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 3 0 R >> >> /Contents 10 0 R >>
+endobj
+xref
+0 12
+0000000000 65535 f 
+0000000009 00000 n 
+0000000058 00000 n 
+0000000134 00000 n 
+0000000204 00000 n 
+0000000839 00000 n 
+0000000965 00000 n 
+0000001644 00000 n 
+0000001770 00000 n 
+0000002438 00000 n 
+0000002564 00000 n 
+0000003331 00000 n 
+trailer
+<< /Size 12 /Root 1 0 R >>
+startxref
+3459
+%%EOF

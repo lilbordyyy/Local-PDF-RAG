@@ -1,0 +1,175 @@
+{
+  "timestamp_utc": "2026-12-20T09:43:14.982094+00:00",
+  "docs_count": 2,
+  "chunks_count": 16,
+  "index_time_ms": 48120.87,
+  "retrieval": {
+    "mode": "vector_cpu",
+    "embedding_model": "all-MiniLM-L6-v2",
+    "num_questions": 16,
+    "recall_at_3": 1.0,
+    "recall_at_5": 1.0,
+    "avg_latency_ms": 5.69
+  },
+  "ollama_available": false,
+  "generation": [
+    {
+      "model": "qwen2.5:1.5b",
+      "status": "pending_ollama_not_running",
+      "citation_accuracy": null,
+      "avg_latency_ms": null
+    },
+    {
+      "model": "qwen2.5:3b",
+      "status": "pending_ollama_not_running",
+      "citation_accuracy": null,
+      "avg_latency_ms": null
+    }
+  ],
+  "details": [
+    {
+      "id": "phy-1",
+      "source": "physics_mechanics.pdf",
+      "page": 1,
+      "hit_at_3": true,
+      "hit_at_5": true,
+      "latency_ms": 6.03,
+      "top_result": "physics_mechanics.pdf, p. 1"
+    },
+    {
+      "id": "phy-2",
+      "source": "physics_mechanics.pdf",
+      "page": 1,
+      "hit_at_3": true,
+      "hit_at_5": true,
+      "latency_ms": 6.03,
+      "top_result": "physics_mechanics.pdf, p. 1"
+    },
+    {
+      "id": "phy-3",
+      "source": "physics_mechanics.pdf",
+      "page": 2,
+      "hit_at_3": true,
+      "hit_at_5": true,
+      "latency_ms": 5.84,
+      "top_result": "physics_mechanics.pdf, p. 2"
+    },
+    {
+      "id": "phy-4",
+      "source": "physics_mechanics.pdf",
+      "page": 2,
+      "hit_at_3": true,
+      "hit_at_5": true,
+      "latency_ms": 5.95,
+      "top_result": "physics_mechanics.pdf, p. 2"
+    },
+    {
+      "id": "phy-5",
+      "source": "physics_mechanics.pdf",
+      "page": 3,
+      "hit_at_3": true,
+      "hit_at_5": true,
+      "latency_ms": 5.46,
+      "top_result": "physics_mechanics.pdf, p. 3"
+    },
+    {
+      "id": "phy-6",
+      "source": "physics_mechanics.pdf",
+      "page": 3,
+      "hit_at_3": true,
+      "hit_at_5": true,
+      "latency_ms": 5.93,
+      "top_result": "physics_mechanics.pdf, p. 3"
+    },
+    {
+      "id": "phy-7",
+      "source": "physics_mechanics.pdf",
+      "page": 4,
+      "hit_at_3": true,
+      "hit_at_5": true,
+      "latency_ms": 5.63,
+      "top_result": "physics_mechanics.pdf, p. 4"
+    },
+    {
+      "id": "phy-8",
+      "source": "physics_mechanics.pdf",
+      "page": 4,
+      "hit_at_3": true,
+      "hit_at_5": true,
+      "latency_ms": 5.51,
+      "top_result": "physics_mechanics.pdf, p. 4"
+    },
+    {
+      "id": "stat-1",
+      "source": "intro_statistics.pdf",
+      "page": 1,
+      "hit_at_3": true,
+      "hit_at_5": true,
+      "latency_ms": 5.46,
+      "top_result": "intro_statistics.pdf, p. 1"
+    },
+    {
+      "id": "stat-2",
+      "source": "intro_statistics.pdf",
+      "page": 1,
+      "hit_at_3": true,
+      "hit_at_5": true,
+      "latency_ms": 5.49,
+      "top_result": "intro_statistics.pdf, p. 1"
+    },
+    {
+      "id": "stat-3",
+      "source": "intro_statistics.pdf",
+      "page": 2,
+      "hit_at_3": true,
+      "hit_at_5": true,
+      "latency_ms": 5.88,
+      "top_result": "intro_statistics.pdf, p. 2"
+    },
+    {
+      "id": "stat-4",
+      "source": "intro_statistics.pdf",
+      "page": 2,
+      "hit_at_3": true,
+      "hit_at_5": true,
+      "latency_ms": 5.18,
+      "top_result": "intro_statistics.pdf, p. 2"
+    },
+    {
+      "id": "stat-5",
+      "source": "intro_statistics.pdf",
+      "page": 3,
+      "hit_at_3": true,
+      "hit_at_5": true,
+      "latency_ms": 6.25,
+      "top_result": "intro_statistics.pdf, p. 3"
+    },
+    {
+      "id": "stat-6",
+      "source": "intro_statistics.pdf",
+      "page": 3,
+      "hit_at_3": true,
+      "hit_at_5": true,
+      "latency_ms": 5.55,
+      "top_result": "intro_statistics.pdf, p. 3"
+    },
+    {
+      "id": "stat-7",
+      "source": "intro_statistics.pdf",
+      "page": 4,
+      "hit_at_3": true,
+      "hit_at_5": true,
+      "latency_ms": 5.34,
+      "top_result": "intro_statistics.pdf, p. 4"
+    },
+    {
+      "id": "stat-8",
+      "source": "intro_statistics.pdf",
+      "page": 4,
+      "hit_at_3": true,
+      "hit_at_5": true,
+      "latency_ms": 5.53,
+      "top_result": "intro_statistics.pdf, p. 4"
+    }
+  ]
+}
