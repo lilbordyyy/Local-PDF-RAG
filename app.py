@@ -17,16 +17,30 @@ from local_pdf_rag.config import (
     save_active_profile,
 )
 from local_pdf_rag.ingest import parse_page_range
-from local_pdf_rag.llm import OllamaClient, OllamaError, OllamaStatus
+from local_pdf_rag.llm import (
+    OllamaClient,
+    OllamaError,
+    OllamaStatus,
+    is_visual_limitation_response,
+)
 from local_pdf_rag.retriever import HybridRetriever, RetrievalMode
-from local_pdf_rag.store import VectorStore
+from local_pdf_rag.store import SentenceTransformerEmbedder, VectorStore
 
 TIER_ORDER = ("minimum", "recommended", "best")
 
 
+@st.cache_resource(show_spinner=False)
+def _get_embedder() -> SentenceTransformerEmbedder:
+    """Share a single CPU embedding model instance across browser tabs."""
+    return SentenceTransformerEmbedder()
+
+
 def _get_store() -> VectorStore:
     if "vector_store" not in st.session_state:
-        st.session_state["vector_store"] = VectorStore(data_dir=DEFAULT_DATA_DIR)
+        st.session_state["vector_store"] = VectorStore(
+            data_dir=DEFAULT_DATA_DIR,
+            embedder=_get_embedder(),
+        )
     store = st.session_state["vector_store"]
     store.reload()
     return store
@@ -92,6 +106,9 @@ def main() -> None:
     status = _cached_ollama_status(DEFAULT_OLLAMA_URL)
     entries = store.list_pdfs()
 
+    if "top_k_slider" not in st.session_state:
+        st.session_state["top_k_slider"] = min(max(active_profile.top_k, 1), 8)
+
     with st.sidebar:
         # 1. Library first (what students interact with most)
         st.subheader("Your PDFs")
@@ -130,7 +147,7 @@ def main() -> None:
         page_range_text = st.text_input(
             "Pages (optional)",
             placeholder="All pages, or e.g. 1-15",
-            help="For large scanned books, add just one chapter at a time.",
+            help="For large scanned books, add just one chapter at a time (pages merge safely).",
         )
         index_clicked = bool(
             uploaded_files
@@ -152,7 +169,8 @@ def main() -> None:
             selected_profile = profiles[selected_key]
             if selected_profile.id != active_profile.id:
                 save_active_profile(selected_profile, DEFAULT_ACTIVE_PROFILE_PATH)
-                active_profile = selected_profile
+                st.session_state["top_k_slider"] = min(max(selected_profile.top_k, 1), 8)
+                st.rerun()
 
             if status.running and client.has_model(active_profile.model, status=status):
                 st.caption(f"Ready: `{active_profile.model}`")
@@ -168,13 +186,13 @@ def main() -> None:
             enable_ocr = st.checkbox(
                 "Read scanned pages (OCR)",
                 value=True,
-                help="Automatically runs when a page has no selectable text.",
+                help="Automatically runs when a page has very little selectable text.",
             )
             top_k = st.slider(
                 "Sources per answer",
                 min_value=1,
                 max_value=8,
-                value=min(max(active_profile.top_k, 1), 8),
+                key="top_k_slider",
             )
             mode_label = st.radio(
                 "Search style",
@@ -192,7 +210,6 @@ def main() -> None:
         "Text-only: cannot read graphs or diagrams visually."
     )
 
-    # Only surface Ollama errors if something actually needs attention
     if not status.running:
         st.warning("Ollama is not running. Start Ollama to ask questions.")
     elif not client.has_model(active_profile.model, status=status):
@@ -203,62 +220,68 @@ def main() -> None:
 
     _render_flash_messages()
 
-    # Live indexing progress bar in main area
+    # Live indexing progress bar in main area (never hides ask_form on invalid page range).
     if index_clicked and uploaded_files:
+        parsed_range = None
+        range_valid = True
         try:
             parsed_range = parse_page_range(page_range_text)
         except ValueError as exc:
             st.error(str(exc))
-            return
+            range_valid = False
 
-        with st.status("Adding your PDFs...", expanded=True) as index_status:
-            progress_bar = st.progress(0.0)
-            status_text = st.empty()
-            with tempfile.TemporaryDirectory() as tmp_dir:
-                tmp_path = Path(tmp_dir)
-                added_files = 0
-                for uploaded in uploaded_files:
-                    file_label = str(uploaded.name)
-                    status_text.write(f"Reading `{file_label}`...")
-                    progress_bar.progress(0.0)
+        if range_valid:
+            with st.status("Adding your PDFs...", expanded=True) as index_status:
+                progress_bar = st.progress(0.0)
+                status_text = st.empty()
+                with tempfile.TemporaryDirectory() as tmp_dir:
+                    tmp_path = Path(tmp_dir)
+                    added_files = 0
+                    for uploaded in uploaded_files:
+                        file_label = str(uploaded.name)
+                        status_text.write(f"Reading `{file_label}`...")
+                        progress_bar.progress(0.05)
 
-                    def _on_ocr_progress(
-                        done: int,
-                        total: int,
-                        page_num: int,
-                        label: str = file_label,
-                    ) -> None:
-                        frac = done / total if total > 0 else 1.0
-                        progress_bar.progress(min(max(frac, 0.0), 1.0))
-                        status_text.write(f"Scanning `{label}` — page {done} of {total}")
+                        def _on_ocr_progress(
+                            done: int,
+                            total: int,
+                            page_num: int,
+                            label: str = file_label,
+                        ) -> None:
+                            frac = 0.05 + 0.80 * (done / total if total > 0 else 1.0)
+                            progress_bar.progress(min(max(frac, 0.0), 0.85))
+                            status_text.write(
+                                f"Scanning `{label}` — p. {page_num} ({done} of {total})"
+                            )
 
-                    try:
-                        pdf_path = _save_uploaded_pdf(uploaded, tmp_path)
-                        count = store.add_pdf(
-                            pdf_path,
-                            enable_ocr=enable_ocr,
-                            page_range=parsed_range,
-                            ocr_scale=1.5,
-                            ocr_progress_cb=_on_ocr_progress,
-                        )
-                    except Exception as exc:
-                        _set_flash("error", f"Could not read `{file_label}`: {exc}")
-                        continue
+                        try:
+                            pdf_path = _save_uploaded_pdf(uploaded, tmp_path)
+                            count = store.add_pdf(
+                                pdf_path,
+                                enable_ocr=enable_ocr,
+                                page_range=parsed_range,
+                                ocr_scale=1.5,
+                                ocr_progress_cb=_on_ocr_progress,
+                            )
+                        except Exception as exc:
+                            _set_flash("error", f"Could not read `{file_label}`: {exc}")
+                            continue
 
-                    progress_bar.progress(1.0)
-                    if count == 0:
-                        hint = (
-                            "Turn on **Read scanned pages (OCR)** in Settings."
-                            if not enable_ocr
-                            else "No readable text found in those pages."
-                        )
-                        _set_flash("warning", f"`{pdf_path.name}` had no readable text. {hint}")
-                    else:
-                        added_files += 1
-                if added_files > 0:
-                    _set_flash("success", f"Added {added_files} PDF(s) to your library.")
-            index_status.update(label="Done", state="complete")
-        st.rerun()
+                        status_text.write("Building embeddings & saving index...")
+                        progress_bar.progress(1.0)
+                        if count == 0:
+                            hint = (
+                                "Turn on **Read scanned pages (OCR)** in Settings."
+                                if not enable_ocr
+                                else "No readable text found in those pages."
+                            )
+                            _set_flash("warning", f"`{pdf_path.name}` had no readable text. {hint}")
+                        else:
+                            added_files += 1
+                    if added_files > 0:
+                        _set_flash("success", f"Added {added_files} PDF(s) to your library.")
+                index_status.update(label="Done", state="complete")
+            st.rerun()
 
     # Clean question bar (pressing Enter submits)
     with st.form("ask_form", clear_on_submit=False):
@@ -310,6 +333,8 @@ def main() -> None:
                         "Pages cited: "
                         + " · ".join(f"`{c}`" for c in answer_result.citations)
                     )
+                elif not is_visual_limitation_response(answer_result.answer):
+                    st.warning("No verified page citations detected in this answer.")
                 if answer_result.unverified_citations:
                     st.warning(
                         "Double-check these page references: "

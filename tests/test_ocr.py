@@ -113,6 +113,37 @@ def test_extract_text_single_column_reads_top_to_bottom() -> None:
     assert result == "First line. Second line. Third line."
 
 
+def test_extract_text_handles_ndarray_boxes_centered_number_and_mid_header() -> None:
+    import numpy as np
+
+    sample = [
+        (np.array(_rect_box(480, 20, 520, 38)), "14", 0.99),
+        (np.array(_rect_box(55, 80, 350, 100)), "Top left.", 0.99),
+        (np.array(_rect_box(55, 115, 350, 135)), "Top left 2.", 0.99),
+        (np.array(_rect_box(560, 80, 850, 100)), "Top right.", 0.99),
+        (np.array(_rect_box(560, 115, 850, 135)), "Top right 2.", 0.99),
+        (np.array(_rect_box(80, 180, 920, 205)), "Section Two", 0.99),
+        (np.array(_rect_box(55, 240, 350, 260)), "Bot left.", 0.99),
+        (np.array(_rect_box(560, 240, 850, 260)), "Bot right.", 0.99),
+    ]
+    result = extract_text_from_result(sample, page_width=1000.0)
+    assert result == (
+        "14 Top left. Top left 2. Top right. Top right 2. "
+        "Section Two Bot left. Bot right."
+    )
+
+
+def test_extract_pages_runs_ocr_on_near_empty_page(tmp_path: Path) -> None:
+    pdf_path = make_pdf(tmp_path / "watermark.pdf", ["14"])
+    pages = extract_pages(
+        pdf_path,
+        enable_ocr=True,
+        min_text_chars=20,
+        ocr_fn=lambda path, nums: {1: "14 Full scanned textbook paragraph recovered."},
+    )
+    assert pages == [(1, "14 Full scanned textbook paragraph recovered.")]
+
+
 def test_parse_page_range_validation() -> None:
     assert parse_page_range("") is None
     assert parse_page_range("7") == (7, 7)

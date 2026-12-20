@@ -2,10 +2,11 @@
 
 from __future__ import annotations
 
+import math
 import re
 from typing import Literal
 
-from rank_bm25 import BM25Plus
+from rank_bm25 import BM25Okapi
 
 from local_pdf_rag.ingest import Chunk
 from local_pdf_rag.store import SearchResult, VectorStore
@@ -17,8 +18,8 @@ TOKEN_PATTERN = re.compile(
     r"[^\W_]+(?:[._^/-][^\W_]+)*|[ΔσΩαβγθλμπρτφωΣΠ∫√±≈≠≤≥]"
 )
 
-
-# Common English stopwords stripped from BM25 so filler words never distort rankings.
+# Common English stopwords stripped from standalone BM25 tokens so filler words
+# do not distort rankings. Sub-parts extracted from compound formulas keep symbols like "a".
 STOPWORDS = frozenset(
     {
         "a", "an", "and", "are", "as", "at", "be", "by", "do", "does",
@@ -29,24 +30,33 @@ STOPWORDS = frozenset(
 )
 
 
+class _LuceneBM25(BM25Okapi):
+    """BM25Okapi with Lucene IDF: strictly positive on 1-chunk corpora, 0.0 on zero matches."""
+
+    def _calc_idf(self, nd: dict[str, int]) -> None:
+        for word, freq in nd.items():
+            self.idf[word] = math.log(1.0 + (self.corpus_size - freq + 0.5) / (freq + 0.5))
+
+
 def tokenize(text: str, remove_stopwords: bool = False) -> list[str]:
     """Tokenize text while preserving formulas, Unicode/Greek symbols, and syllabus terms."""
     lowered = text.lower()
     raw_tokens = TOKEN_PATTERN.findall(lowered)
     tokens: list[str] = []
     for tok in raw_tokens:
-        if remove_stopwords and tok in STOPWORDS:
+        is_compound = any(sep in tok for sep in ("_", "-", "^", "/", "."))
+        if remove_stopwords and not is_compound and tok in STOPWORDS:
             continue
         tokens.append(tok)
-        if any(sep in tok for sep in ("_", "-", "^", "/", ".")):
+        if is_compound:
             parts = [p for p in re.split(r"[._^/-]+", tok) if p]
             if len(parts) > 1:
-                tokens.extend(p for p in parts if not (remove_stopwords and p in STOPWORDS))
+                tokens.extend(parts)
     return tokens
 
 
 class HybridRetriever:
-    """Combines FAISS semantic search with BM25 keyword search via RRF."""
+    """Combines FAISS semantic search with Lucene BM25 keyword search via RRF."""
 
     def __init__(self, store: VectorStore, rrf_k: int = 60) -> None:
         if rrf_k <= 0:
@@ -54,7 +64,7 @@ class HybridRetriever:
         self.store = store
         self.rrf_k = rrf_k
         self._cached_revision: int = -1
-        self._bm25: BM25Plus | None = None
+        self._bm25: _LuceneBM25 | None = None
         self._bm25_chunks: tuple[Chunk, ...] = ()
 
     def _ensure_bm25(self) -> None:
@@ -69,7 +79,7 @@ class HybridRetriever:
             self._bm25 = None
             return
         corpus = [tokenize(chunk.text, remove_stopwords=True) for chunk in chunks]
-        self._bm25 = BM25Plus(corpus)
+        self._bm25 = _LuceneBM25(corpus)
 
     def _bm25_rank(
         self,

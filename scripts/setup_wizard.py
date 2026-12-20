@@ -94,6 +94,11 @@ def main(argv: list[str] | None = None) -> int:
         default=str(DEFAULT_ACTIVE_PROFILE_PATH),
         help="Path to write hardware_profile.json.",
     )
+    parser.add_argument(
+        "--no-launch-hint",
+        action="store_true",
+        help="Skip printing the manual Streamlit launch command.",
+    )
     args = parser.parse_args(argv)
 
     uv_path = check_tool("uv")
@@ -126,7 +131,8 @@ def main(argv: list[str] | None = None) -> int:
 
     saved_path = save_active_profile(profile, args.output_path)
     print(f"\nSaved hardware profile ({profile.id} / {profile.model}) to: {saved_path}")
-    print("Start the app with: uv run streamlit run app.py")
+    if not args.no_launch_hint:
+        print("Start the app with: uv run streamlit run app.py")
     return 0
 
 

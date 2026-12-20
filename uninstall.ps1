@@ -16,53 +16,103 @@ if ([string]::IsNullOrWhiteSpace($RepoRoot)) {
     $RepoRoot = (Get-Location).ProviderPath
 }
 
+function Update-SessionPath {
+    $MachinePath = [Environment]::GetEnvironmentVariable('Path', 'Machine')
+    $UserPath = [Environment]::GetEnvironmentVariable('Path', 'User')
+    $ExtraDirs = @(
+        (Join-Path $env:LOCALAPPDATA 'Programs\Ollama'),
+        (Join-Path $env:USERPROFILE '.local\bin')
+    ) | Where-Object { Test-Path -LiteralPath $_ -PathType Container }
+
+    $RawEntries = @($env:Path, $MachinePath, $UserPath) -join ';'
+    $Seen = @{}
+    $Result = New-Object System.Collections.Generic.List[string]
+    foreach ($Entry in ($RawEntries -split ';')) {
+        $Trimmed = $Entry.Trim()
+        if ([string]::IsNullOrWhiteSpace($Trimmed)) { continue }
+        $Key = $Trimmed.TrimEnd('\').ToLowerInvariant()
+        if (-not $Seen.ContainsKey($Key)) {
+            $Seen[$Key] = $true
+            $Result.Add($Trimmed)
+        }
+    }
+    foreach ($Dir in $ExtraDirs) {
+        $Key = $Dir.TrimEnd('\').ToLowerInvariant()
+        if (-not $Seen.ContainsKey($Key)) {
+            $Seen[$Key] = $true
+            $Result.Add($Dir)
+        }
+    }
+    $env:Path = ($Result -join ';')
+}
+
 function Confirm-Action {
     param([Parameter(Mandatory = $true)][string]$Prompt)
     $Reply = Read-Host "$Prompt [y/N]"
     return (-not [string]::IsNullOrWhiteSpace($Reply)) -and ($Reply.Trim().ToLower() -in @('y', 'yes'))
 }
 
+function Remove-SafePath {
+    param(
+        [Parameter(Mandatory = $true)][string]$Path,
+        [Parameter(Mandatory = $true)][string]$Label
+    )
+    try {
+        Remove-Item -LiteralPath $Path -Recurse -Force
+        Write-Host "Removed $Label." -ForegroundColor Green
+    }
+    catch {
+        Write-Host "Warning: could not remove $Label ($($_.Exception.Message))." -ForegroundColor Yellow
+        Write-Host "Close any running app using it and try again."
+    }
+}
+
+Update-SessionPath
+
 Write-Host "=== local-pdf-rag Uninstall ===" -ForegroundColor Cyan
 Write-Host "Close any running Streamlit window before continuing."
 Write-Host "All prompts default to No (nothing is deleted unless you type 'y').`n"
 
-# 1. Local library data & saved hardware profile
-$DataDir = Join-Path $RepoRoot 'data'
-$ProfilePath = Join-Path $RepoRoot 'config\hardware_profile.json'
-if ((Test-Path -LiteralPath $DataDir) -or (Test-Path -LiteralPath $ProfilePath)) {
-    if (Confirm-Action -Prompt "Remove indexed PDFs (data\) and saved tier (config\hardware_profile.json)?") {
-        if (Test-Path -LiteralPath $DataDir) {
-            Remove-Item -LiteralPath $DataDir -Recurse -Force
-            Write-Host "Removed data\." -ForegroundColor Green
-        }
-        if (Test-Path -LiteralPath $ProfilePath) {
-            Remove-Item -LiteralPath $ProfilePath -Force
-            Write-Host "Removed config\hardware_profile.json." -ForegroundColor Green
-        }
-    }
+$MarkerPath = Join-Path $RepoRoot 'src\local_pdf_rag'
+if (-not (Test-Path -LiteralPath $MarkerPath -PathType Container)) {
+    Write-Host "Error: '$RepoRoot' does not look like the local-pdf-rag repository folder." -ForegroundColor Red
+    Write-Host "Skipping local data\ and .venv\ deletion for safety."
 }
 else {
-    Write-Host "No data\ or config\hardware_profile.json found." -ForegroundColor DarkGray
-}
+    # 1. Local library data & saved hardware profile
+    $DataDir = Join-Path $RepoRoot 'data'
+    $ProfilePath = Join-Path $RepoRoot 'config\hardware_profile.json'
+    if ((Test-Path -LiteralPath $DataDir) -or (Test-Path -LiteralPath $ProfilePath)) {
+        if (Confirm-Action -Prompt "Remove indexed PDFs (data\) and saved tier (config\hardware_profile.json)?") {
+            if (Test-Path -LiteralPath $DataDir) {
+                Remove-SafePath -Path $DataDir -Label 'data\'
+            }
+            if (Test-Path -LiteralPath $ProfilePath) {
+                Remove-SafePath -Path $ProfilePath -Label 'config\hardware_profile.json'
+            }
+        }
+    }
+    else {
+        Write-Host "No data\ or config\hardware_profile.json found." -ForegroundColor DarkGray
+    }
 
-# 2. Local Python virtual environment
-$VenvDir = Join-Path $RepoRoot '.venv'
-if (Test-Path -LiteralPath $VenvDir) {
-    if (Confirm-Action -Prompt "Remove Python virtual environment (.venv\)?") {
-        Remove-Item -LiteralPath $VenvDir -Recurse -Force
-        Write-Host "Removed .venv\." -ForegroundColor Green
+    # 2. Local Python virtual environment
+    $VenvDir = Join-Path $RepoRoot '.venv'
+    if (Test-Path -LiteralPath $VenvDir) {
+        if (Confirm-Action -Prompt "Remove Python virtual environment (.venv\)?") {
+            Remove-SafePath -Path $VenvDir -Label '.venv\'
+        }
     }
-}
-else {
-    Write-Host "No .venv\ found." -ForegroundColor DarkGray
+    else {
+        Write-Host "No .venv\ found." -ForegroundColor DarkGray
+    }
 }
 
 # 3. Cached Hugging Face embedding model (~90 MB)
 $HfModelDir = Join-Path $env:USERPROFILE '.cache\huggingface\hub\models--sentence-transformers--all-MiniLM-L6-v2'
 if (Test-Path -LiteralPath $HfModelDir) {
     if (Confirm-Action -Prompt "Remove cached embedding model (all-MiniLM-L6-v2, ~90 MB)?") {
-        Remove-Item -LiteralPath $HfModelDir -Recurse -Force
-        Write-Host "Removed cached embedding model." -ForegroundColor Green
+        Remove-SafePath -Path $HfModelDir -Label 'cached embedding model'
     }
 }
 
@@ -72,13 +122,28 @@ if (Get-Command ollama -ErrorAction SilentlyContinue) {
         $PrevAction = $ErrorActionPreference
         try {
             $ErrorActionPreference = 'Continue'
-            $InstalledList = (& ollama list 2>$null) | Out-String
-            foreach ($Model in @('qwen2.5:1.5b', 'qwen2.5:3b', 'qwen2.5:7b')) {
-                if ($InstalledList -match [regex]::Escape($Model)) {
-                    Write-Host "Removing $Model..." -ForegroundColor Cyan
-                    & ollama rm $Model
-                    if ($LASTEXITCODE -ne 0) {
-                        Write-Host "Warning: failed to remove $Model (exit code $LASTEXITCODE)." -ForegroundColor Yellow
+            $Lines = @(& ollama list 2>$null)
+            $ListCode = $LASTEXITCODE
+            if ($ListCode -ne 0) {
+                Write-Host "Warning: 'ollama list' failed (exit code $ListCode). Start Ollama first to remove models." -ForegroundColor Yellow
+            }
+            else {
+                $InstalledNames = @()
+                foreach ($Line in $Lines) {
+                    $Trimmed = ([string]$Line).Trim()
+                    if ([string]::IsNullOrWhiteSpace($Trimmed)) { continue }
+                    $FirstCol = ($Trimmed -split '\s+')[0]
+                    if ($FirstCol -ne 'NAME') {
+                        $InstalledNames += $FirstCol
+                    }
+                }
+                foreach ($Model in @('qwen2.5:1.5b', 'qwen2.5:3b', 'qwen2.5:7b')) {
+                    if ($InstalledNames -contains $Model) {
+                        Write-Host "Removing $Model..." -ForegroundColor Cyan
+                        & ollama rm $Model
+                        if ($LASTEXITCODE -ne 0) {
+                            Write-Host "Warning: failed to remove $Model (exit code $LASTEXITCODE)." -ForegroundColor Yellow
+                        }
                     }
                 }
             }
@@ -91,6 +156,13 @@ if (Get-Command ollama -ErrorAction SilentlyContinue) {
     # 5. Optional Ollama application uninstall via winget
     if (Get-Command winget -ErrorAction SilentlyContinue) {
         if (Confirm-Action -Prompt "Uninstall Ollama completely via winget (Ollama.Ollama)?") {
+            $RunningOllama = @(Get-Process -Name 'ollama', 'ollama app' -ErrorAction SilentlyContinue)
+            if ($RunningOllama.Count -gt 0) {
+                if (Confirm-Action -Prompt "Stop running Ollama process(es) before uninstalling?") {
+                    $RunningOllama | Stop-Process -Force -ErrorAction SilentlyContinue
+                    Start-Sleep -Seconds 1
+                }
+            }
             $PrevAction = $ErrorActionPreference
             try {
                 $ErrorActionPreference = 'Continue'

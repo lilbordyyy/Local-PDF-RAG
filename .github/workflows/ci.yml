@@ -9,15 +9,21 @@ on:
 jobs:
   lint-and-test:
     runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        python-version: ["3.11", "3.12"]
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
 
       - name: Install uv
         uses: astral-sh/setup-uv@v5
+        with:
+          python-version: ${{ matrix.python-version }}
 
       - name: Install dependencies
-        run: uv sync --frozen --dev
+        run: uv sync --frozen --dev --python ${{ matrix.python-version }}
 
       - name: Run ruff
         run: uv run ruff check .
@@ -53,6 +59,20 @@ jobs:
         run: |
           powershell -ExecutionPolicy Bypass -File .\install.ps1 -Tier minimum -SkipPull
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Smoke-test uninstall.ps1 (default No, non-destructive)
+        shell: powershell
+        run: |
+          "`n`n`n`n`n" | powershell -ExecutionPolicy Bypass -File .\uninstall.ps1
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          if (-not (Test-Path -LiteralPath ".\src\local_pdf_rag" -PathType Container)) {
+            Write-Error "src/local_pdf_rag missing after default-No uninstall"
+            exit 1
+          }
+          if (-not (Test-Path -LiteralPath ".\README.md" -PathType Leaf)) {
+            Write-Error "README.md missing after default-No uninstall"
+            exit 1
+          }
 
       - name: Install dev dependencies and run pytest
         run: |

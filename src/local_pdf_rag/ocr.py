@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import math
+import threading
 from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
@@ -13,6 +15,7 @@ import numpy as np
 ProgressCallback = Callable[[int, int, int], None]
 
 _OCR_ENGINE: Any = None
+_OCR_LOCK = threading.Lock()
 
 
 @dataclass(frozen=True)
@@ -41,54 +44,63 @@ class _OcrBox:
 
 
 def _get_ocr_engine() -> Any:
-    """Lazily initialize RapidOCR only when a scanned page actually needs OCR."""
+    """Lazily initialize RapidOCR in a thread-safe way only when needed."""
     global _OCR_ENGINE
     if _OCR_ENGINE is None:
-        from rapidocr_onnxruntime import RapidOCR
+        with _OCR_LOCK:
+            if _OCR_ENGINE is None:
+                from rapidocr_onnxruntime import RapidOCR
 
-        _OCR_ENGINE = RapidOCR()
+                _OCR_ENGINE = RapidOCR()
     return _OCR_ENGINE
 
 
 def _parse_box(raw_box: Any, text: str) -> _OcrBox | None:
-    """Parse a 4-point RapidOCR bounding box into axis-aligned coordinates."""
-    if not isinstance(raw_box, (list, tuple)) or len(raw_box) != 4:
+    """Parse a 4-point RapidOCR bounding box (list, tuple, or ndarray)."""
+    if raw_box is None:
         return None
-    xs: list[float] = []
-    ys: list[float] = []
-    for pt in raw_box:
-        if not isinstance(pt, (list, tuple)) or len(pt) < 2:
-            return None
-        try:
-            xs.append(float(pt[0]))
-            ys.append(float(pt[1]))
-        except (TypeError, ValueError):
-            return None
+    try:
+        arr = np.asarray(raw_box, dtype=float)
+    except (TypeError, ValueError):
+        return None
+    if arr.shape != (4, 2) or not np.all(np.isfinite(arr)):
+        return None
+    xs = arr[:, 0]
+    ys = arr[:, 1]
     return _OcrBox(
-        x_min=min(xs),
-        x_max=max(xs),
-        y_min=min(ys),
-        y_max=max(ys),
+        x_min=float(xs.min()),
+        x_max=float(xs.max()),
+        y_min=float(ys.min()),
+        y_max=float(ys.max()),
         text=text,
     )
 
 
+def _vertical_overlap_ratio(a: _OcrBox, b: _OcrBox) -> float:
+    overlap = min(a.y_max, b.y_max) - max(a.y_min, b.y_min)
+    if overlap <= 0.0:
+        return 0.0
+    return overlap / min(a.height, b.height)
+
+
 def _order_region_text(boxes: list[_OcrBox]) -> str:
-    """Group boxes into reading lines, sort left-to-right, and join with spaces."""
+    """Group boxes into reading lines using fixed line anchors, then join left-to-right."""
     if not boxes:
         return ""
     line_tol = max(4.0, 0.6 * float(median(b.height for b in boxes)))
     ordered = sorted(boxes, key=lambda b: (b.y_center, b.x_min))
 
     lines: list[list[_OcrBox]] = []
-    line_means: list[float] = []
+    anchors: list[_OcrBox] = []
     for box in ordered:
-        if lines and abs(box.y_center - line_means[-1]) <= line_tol:
+        if lines and (
+            abs(box.y_center - anchors[-1].y_center) <= line_tol
+            or _vertical_overlap_ratio(box, anchors[-1]) > 0.3
+        ):
             lines[-1].append(box)
-            line_means[-1] = sum(b.y_center for b in lines[-1]) / len(lines[-1])
         else:
             lines.append([box])
-            line_means.append(box.y_center)
+            anchors.append(box)
 
     line_strings: list[str] = []
     for line in lines:
@@ -104,42 +116,53 @@ def _find_vertical_gutter(
     origin: float,
     width: float,
 ) -> float | None:
-    """Return the x-coordinate of a clear vertical gutter between two columns, if any."""
+    """Return the x-coordinate of a vertical gutter separating two columns, if any.
+
+    Allows a small number of centered boxes (e.g., page numbers or short titles)
+    to cross the gutter without disabling 2-column detection.
+    """
     if len(narrow_boxes) < 4 or width <= 0.0:
         return None
 
     band_low = origin + 0.35 * width
     band_high = origin + 0.65 * width
     center = origin + 0.50 * width
-    min_gap = 0.03 * width
+    max_crossings = max(1, len(narrow_boxes) // 10)
 
+    # Sample candidate gutter positions across the middle band plus exact midpoint gaps.
+    candidates: set[float] = {
+        band_low + (band_high - band_low) * (i / 40.0) for i in range(41)
+    }
     intervals = sorted((b.x_min, b.x_max) for b in narrow_boxes)
-    merged: list[tuple[float, float]] = []
-    for start, end in intervals:
-        if not merged or start > merged[-1][1]:
-            merged.append((start, end))
-        else:
-            merged[-1] = (merged[-1][0], max(merged[-1][1], end))
+    for (_, prev_end), (next_start, _) in zip(intervals, intervals[1:], strict=False):
+        if next_start - prev_end >= 0.03 * width:
+            mid = (prev_end + next_start) / 2.0
+            if band_low <= mid <= band_high:
+                candidates.add(mid)
 
-    best: tuple[float, float, float] | None = None
-    for (_, prev_end), (next_start, _) in zip(merged, merged[1:], strict=False):
-        gap_width = next_start - prev_end
-        if gap_width < min_gap:
+    best: tuple[int, float, float, float] | None = None
+    for gutter_x in sorted(candidates):
+        crossings = [b for b in narrow_boxes if b.x_min < gutter_x < b.x_max]
+        if len(crossings) > max_crossings:
             continue
-        gutter_x = (prev_end + next_start) / 2.0
-        if not (band_low <= gutter_x <= band_high):
+        non_crossing = [b for b in narrow_boxes if not (b.x_min < gutter_x < b.x_max)]
+        left_boxes = [b for b in non_crossing if b.x_center < gutter_x]
+        right_boxes = [b for b in non_crossing if b.x_center >= gutter_x]
+        if len(left_boxes) < 2 or len(right_boxes) < 2:
             continue
-        if any(b.x_min < gutter_x < b.x_max for b in narrow_boxes):
-            continue
-        left_count = sum(1 for b in narrow_boxes if b.x_center < gutter_x)
-        right_count = sum(1 for b in narrow_boxes if b.x_center >= gutter_x)
-        if left_count < 2 or right_count < 2:
-            continue
-        candidate = (gap_width, -abs(gutter_x - center), gutter_x)
-        if best is None or candidate > best:
-            best = candidate
 
-    return best[2] if best is not None else None
+        left_edge = max(b.x_max for b in left_boxes)
+        right_edge = min(b.x_min for b in right_boxes)
+        gap_width = right_edge - left_edge
+        if gap_width < 0.03 * width:
+            continue
+
+        # Prefer fewer crossings, then wider gap, then closer to page center.
+        score = (-len(crossings), gap_width, -abs(gutter_x - center), gutter_x)
+        if best is None or score > best:
+            best = score
+
+    return best[3] if best is not None else None
 
 
 def extract_text_from_result(
@@ -148,9 +171,10 @@ def extract_text_from_result(
 ) -> str:
     """Extract normalized reading-order text from RapidOCR output.
 
-    When valid 4-point bounding boxes are present and a clear vertical gutter
-    separates two columns, text is ordered as top full-width headers, left
-    column top-to-bottom, right column top-to-bottom, then remaining wide boxes.
+    When valid 4-point bounding boxes are present and a vertical gutter separates
+    two columns, full-width/centered boxes split the page into vertical bands so
+    headers, mid-page section titles, and footers stay in reading order around
+    their left/right column paragraphs.
     """
     if not ocr_result:
         return ""
@@ -178,7 +202,7 @@ def extract_text_from_result(
         return " ".join(" ".join(raw_texts).split())
 
     page_x_min = min(b.x_min for b in boxes)
-    if page_width is not None and page_width > 0:
+    if page_width is not None and page_width > 0 and math.isfinite(page_width):
         origin = 0.0
         width = float(page_width)
     else:
@@ -195,19 +219,41 @@ def extract_text_from_result(
     if gutter_x is None:
         return _order_region_text(boxes)
 
-    left_col = [b for b in narrow_boxes if b.x_center < gutter_x]
-    right_col = [b for b in narrow_boxes if b.x_center >= gutter_x]
-    min_col_y = min(b.y_center for b in narrow_boxes)
+    # Prefer centered page elements (e.g., page numbers like "14" at page center) as spanning.
+    mid_page = origin + 0.50 * width
+    spanning: list[_OcrBox] = []
+    col_boxes: list[_OcrBox] = []
+    for box in narrow_boxes:
+        crosses_gutter = box.x_min < gutter_x < box.x_max
+        is_centered_header_or_footer = (
+            box.x_min < mid_page < box.x_max
+            and box.width <= 0.25 * width
+        )
+        if crosses_gutter or is_centered_header_or_footer:
+            spanning.append(box)
+        else:
+            col_boxes.append(box)
+    span_boxes = sorted(wide_boxes + spanning, key=lambda b: (b.y_center, b.x_min))
 
-    top_headers = [b for b in wide_boxes if b.y_center < min_col_y]
-    bottom_or_mid_wide = [b for b in wide_boxes if b.y_center >= min_col_y]
+    sections: list[str] = []
+    prev_y = -math.inf
+    for span in span_boxes:
+        band = [b for b in col_boxes if prev_y <= b.y_center < span.y_center]
+        if band:
+            left = [b for b in band if b.x_center < gutter_x]
+            right = [b for b in band if b.x_center >= gutter_x]
+            sections.append(_order_region_text(left))
+            sections.append(_order_region_text(right))
+        sections.append(_order_region_text([span]))
+        prev_y = span.y_center
 
-    sections = [
-        _order_region_text(top_headers),
-        _order_region_text(left_col),
-        _order_region_text(right_col),
-        _order_region_text(bottom_or_mid_wide),
-    ]
+    tail = [b for b in col_boxes if b.y_center >= prev_y]
+    if tail:
+        left = [b for b in tail if b.x_center < gutter_x]
+        right = [b for b in tail if b.x_center >= gutter_x]
+        sections.append(_order_region_text(left))
+        sections.append(_order_region_text(right))
+
     return " ".join(part for part in sections if part)
 
 
@@ -233,9 +279,10 @@ def ocr_pdf_pages(
         total = len(valid_targets)
         for idx, page_num in enumerate(valid_targets, start=1):
             page = doc[page_num - 1]
-            bitmap = page.render(scale=scale)
+            bitmap = None
             try:
-                pil_image = bitmap.to_pil()
+                bitmap = page.render(scale=scale)
+                pil_image = bitmap.to_pil().convert("RGB")
                 image_array = np.asarray(pil_image)
                 result, _ = engine(image_array)
                 page_width = float(image_array.shape[1]) if image_array.ndim >= 2 else None
@@ -243,7 +290,8 @@ def ocr_pdf_pages(
                 if text:
                     extracted[page_num] = text
             finally:
-                bitmap.close()
+                if bitmap is not None:
+                    bitmap.close()
                 page.close()
             if progress_cb is not None:
                 progress_cb(idx, total, page_num)

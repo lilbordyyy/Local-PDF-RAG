@@ -12,7 +12,7 @@ PROJECT_ROOT = Path(__file__).resolve().parents[2]
 DEFAULT_PROFILES_PATH = PROJECT_ROOT / "config" / "profiles.json"
 DEFAULT_ACTIVE_PROFILE_PATH = PROJECT_ROOT / "config" / "hardware_profile.json"
 DEFAULT_TIER = "recommended"
-DEFAULT_OLLAMA_URL = "http://localhost:11434"
+DEFAULT_OLLAMA_URL = "http://127.0.0.1:11434"
 DEFAULT_DATA_DIR = PROJECT_ROOT / "data"
 
 
