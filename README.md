@@ -4,12 +4,15 @@ A local, offline PDF question-answering tool with exact `[filename, p. X]` page 
 
 ## Status
 
-Version `1.0.0`: PDF extraction, CPU embeddings (`all-MiniLM-L6-v2`), persistent FAISS index, hybrid BM25 + FAISS retrieval (Reciprocal Rank Fusion), 3-tier hardware presets, Windows setup script, Streamlit web UI, CLI, and offline tests.
+Version `1.1.0`: PDF extraction with per-page OCR auto-fallback (`RapidOCR` + `PyPDFium2` for scanned PDFs), CPU embeddings (`all-MiniLM-L6-v2`), persistent FAISS index, hybrid BM25Plus + FAISS retrieval (Reciprocal Rank Fusion), 3-tier hardware presets, Windows setup script, Streamlit web UI, CLI, and offline tests.
 
 ## Architecture
 
 ```text
-PDF files --> pypdf (page text) --> chunker (450 chars, 60 overlap)
+PDF files --> pypdf (page text) --[empty page]--> RapidOCR + PyPDFium2
+                                         |
+                                         v
+                           chunker (450 chars, 60 overlap)
                                          |
                                          v
                     +--------------------+--------------------+
@@ -57,11 +60,11 @@ uv run streamlit run app.py
 
 ## CLI Usage
 
-Index a single PDF or a folder of PDFs:
+Index a single PDF or a folder of PDFs (per-page OCR runs automatically on scanned pages; pass `--no-ocr` to skip OCR):
 
 ```powershell
 uv run local-pdf-rag index path\to\notes.pdf
-uv run local-pdf-rag index path\to\folder
+uv run local-pdf-rag index path\to\folder --no-ocr
 ```
 
 List indexed PDFs:

@@ -15,7 +15,7 @@ from typing import Protocol
 import faiss
 import numpy as np
 
-from local_pdf_rag.ingest import Chunk, ingest_pdf
+from local_pdf_rag.ingest import Chunk, ProgressCallback, ingest_pdf
 
 SAFE_ID_PATTERN = re.compile(r"^[A-Za-z0-9._-]+$")
 
@@ -262,10 +262,27 @@ class VectorStore:
         self._chunks = all_chunks
         self._revision += 1
 
-    def add_pdf(self, pdf_path: Path | str, chunk_size: int = 450, overlap: int = 60) -> int:
+    def add_pdf(
+        self,
+        pdf_path: Path | str,
+        chunk_size: int = 450,
+        overlap: int = 60,
+        enable_ocr: bool = True,
+        page_range: tuple[int, int] | None = None,
+        ocr_scale: float = 1.5,
+        ocr_progress_cb: ProgressCallback | None = None,
+    ) -> int:
         """Ingest a PDF file and add its chunks to the persistent store."""
         path = Path(pdf_path)
-        chunks = ingest_pdf(path, chunk_size=chunk_size, overlap=overlap)
+        chunks = ingest_pdf(
+            path,
+            chunk_size=chunk_size,
+            overlap=overlap,
+            enable_ocr=enable_ocr,
+            page_range=page_range,
+            ocr_scale=ocr_scale,
+            ocr_progress_cb=ocr_progress_cb,
+        )
         return self.add_chunks(path.name, chunks)
 
     def add_chunks(self, source: str, chunks: list[Chunk]) -> int:

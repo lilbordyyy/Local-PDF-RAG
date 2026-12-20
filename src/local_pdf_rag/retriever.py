@@ -18,17 +18,30 @@ TOKEN_PATTERN = re.compile(
 )
 
 
-def tokenize(text: str) -> list[str]:
+# Common English stopwords stripped from BM25 so filler words never distort rankings.
+STOPWORDS = frozenset(
+    {
+        "a", "an", "and", "are", "as", "at", "be", "by", "do", "does",
+        "for", "from", "how", "in", "is", "it", "of", "on", "or", "that",
+        "the", "this", "to", "vs", "was", "what", "when", "where", "which",
+        "who", "why", "will", "with",
+    }
+)
+
+
+def tokenize(text: str, remove_stopwords: bool = False) -> list[str]:
     """Tokenize text while preserving formulas, Unicode/Greek symbols, and syllabus terms."""
     lowered = text.lower()
     raw_tokens = TOKEN_PATTERN.findall(lowered)
     tokens: list[str] = []
     for tok in raw_tokens:
+        if remove_stopwords and tok in STOPWORDS:
+            continue
         tokens.append(tok)
         if any(sep in tok for sep in ("_", "-", "^", "/", ".")):
             parts = [p for p in re.split(r"[._^/-]+", tok) if p]
             if len(parts) > 1:
-                tokens.extend(parts)
+                tokens.extend(p for p in parts if not (remove_stopwords and p in STOPWORDS))
     return tokens
 
 
@@ -55,7 +68,7 @@ class HybridRetriever:
         if not chunks:
             self._bm25 = None
             return
-        corpus = [tokenize(chunk.text) for chunk in chunks]
+        corpus = [tokenize(chunk.text, remove_stopwords=True) for chunk in chunks]
         self._bm25 = BM25Plus(corpus)
 
     def _bm25_rank(
@@ -67,7 +80,7 @@ class HybridRetriever:
         self._ensure_bm25()
         if self._bm25 is None or not self._bm25_chunks:
             return []
-        query_tokens = tokenize(query)
+        query_tokens = tokenize(query, remove_stopwords=True) or tokenize(query)
         if not query_tokens:
             return []
 
@@ -117,12 +130,12 @@ class HybridRetriever:
         for rank, item in enumerate(semantic_results, start=1):
             cid = item.chunk.chunk_id
             chunk_by_id[cid] = item.chunk
-            rrf_scores[cid] = rrf_scores.get(cid, 0.0) + 1.0 / (self.rrf_k + rank)
+            rrf_scores[cid] = rrf_scores.get(cid, 0.0) + 1.2 / (self.rrf_k + rank)
 
         for rank, chunk in enumerate(bm25_chunks, start=1):
             cid = chunk.chunk_id
             chunk_by_id[cid] = chunk
-            rrf_scores[cid] = rrf_scores.get(cid, 0.0) + 1.0 / (self.rrf_k + rank)
+            rrf_scores[cid] = rrf_scores.get(cid, 0.0) + 0.8 / (self.rrf_k + rank)
 
         ranked_ids = sorted(
             rrf_scores,

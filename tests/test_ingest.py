@@ -19,7 +19,7 @@ def test_extract_pages_skips_empty_and_normalizes_whitespace(tmp_path: Path) -> 
             "Kinetic energy equals half mass times velocity squared.",
         ],
     )
-    pages = extract_pages(pdf_path)
+    pages = extract_pages(pdf_path, enable_ocr=False)
     assert pages == [
         (1, "Newton first law states inertia."),
         (3, "Kinetic energy equals half mass times velocity squared."),

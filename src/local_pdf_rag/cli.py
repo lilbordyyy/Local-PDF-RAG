@@ -29,6 +29,11 @@ def _build_parser() -> argparse.ArgumentParser:
     )
     index_parser.add_argument("--chunk-size", type=int, default=450, help="Characters per chunk.")
     index_parser.add_argument("--overlap", type=int, default=60, help="Overlap between chunks.")
+    index_parser.add_argument(
+        "--no-ocr",
+        action="store_true",
+        help="Disable OCR fallback for scanned/image-only PDF pages.",
+    )
 
     query_parser = subparsers.add_parser("query", help="Search indexed PDFs for matching chunks.")
     query_parser.add_argument("question", help="Search query text.")
@@ -95,7 +100,12 @@ def main(argv: Sequence[str] | None = None) -> int:
             try:
                 if pdf_file.name in existing:
                     print(f"Note: replacing existing indexed PDF '{pdf_file.name}'")
-                count = store.add_pdf(pdf_file, chunk_size=args.chunk_size, overlap=args.overlap)
+                count = store.add_pdf(
+                    pdf_file,
+                    chunk_size=args.chunk_size,
+                    overlap=args.overlap,
+                    enable_ocr=not args.no_ocr,
+                )
             except Exception as exc:
                 failed += 1
                 print(f"Failed {pdf_file.name}: {exc}")

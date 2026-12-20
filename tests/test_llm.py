@@ -203,3 +203,18 @@ def test_partial_answer_with_citations_is_not_discarded() -> None:
 def test_ollama_client_rejects_non_http_url_scheme() -> None:
     with pytest.raises(ValueError):
         OllamaClient(base_url="file:///etc/passwd")
+
+
+def test_not_found_with_trailing_citation_is_handled_cleanly() -> None:
+    client = OllamaClient()
+    mock_reply = {"response": f"{NOT_FOUND_MESSAGE} [Simple Harmonic Motion.pdf, p. 17]"}
+    with patch.object(client, "_urlopen", return_value=_mock_http_response(mock_reply)):
+        result = client.answer(
+            question="Unrelated?",
+            results=_sample_results(),
+            model="qwen2.5:3b",
+        )
+    assert result.found is False
+    assert result.answer == NOT_FOUND_MESSAGE
+    assert result.citations == []
+    assert result.unverified_citations == ()
