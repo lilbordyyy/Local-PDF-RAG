@@ -37,7 +37,7 @@ jobs:
       - name: Parse PowerShell scripts with Windows PowerShell 5.1
         shell: powershell
         run: |
-          foreach ($script in @(".\install.ps1", ".\uninstall.ps1")) {
+          foreach ($script in @(".\install.ps1", ".\run.ps1", ".\uninstall.ps1")) {
             $errors = $null
             $path = (Resolve-Path -LiteralPath $script).ProviderPath
             [System.Management.Automation.Language.Parser]::ParseFile($path, [ref]$null, [ref]$errors) | Out-Null

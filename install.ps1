@@ -27,7 +27,17 @@ function Update-SessionPath {
     $MachinePath = [Environment]::GetEnvironmentVariable('Path', 'Machine')
     $UserPath = [Environment]::GetEnvironmentVariable('Path', 'User')
     $Parts = @($MachinePath, $UserPath) | Where-Object { -not [string]::IsNullOrWhiteSpace($_) }
-    $env:Path = $Parts -join ';'
+    $Current = ($Parts -join ';')
+    $ExtraDirs = @(
+        (Join-Path $env:LOCALAPPDATA 'Programs\Ollama'),
+        (Join-Path $env:USERPROFILE '.local\bin')
+    )
+    foreach ($Dir in $ExtraDirs) {
+        if ((Test-Path -LiteralPath $Dir -PathType Container) -and ($Current -notlike "*$Dir*")) {
+            $Current = "$Current;$Dir"
+        }
+    }
+    $env:Path = $Current
 }
 
 function Install-MissingTool {
@@ -91,7 +101,8 @@ function Install-MissingTool {
 
 Write-Host "=== local-pdf-rag Setup ===" -ForegroundColor Cyan
 
-# Check (and optionally install) uv
+# [1/4] Check (and optionally install) uv
+Write-Host "`n[1/4] Checking uv..." -ForegroundColor Cyan
 $HasUv = Install-MissingTool `
     -CommandName 'uv' `
     -WingetId 'astral-sh.uv' `
@@ -100,8 +111,10 @@ $HasUv = Install-MissingTool `
 if (-not $HasUv) {
     exit 1
 }
+Write-Host "uv is ready." -ForegroundColor Green
 
-# Check (and optionally install) ollama
+# [2/4] Check (and optionally install) ollama
+Write-Host "`n[2/4] Checking Ollama..." -ForegroundColor Cyan
 if (-not $SkipPull) {
     $HasOllama = Install-MissingTool `
         -CommandName 'ollama' `
@@ -112,6 +125,10 @@ if (-not $SkipPull) {
         Write-Host "Or re-run with -SkipPull to configure Python dependencies first."
         exit 1
     }
+    Write-Host "Ollama is ready." -ForegroundColor Green
+}
+else {
+    Write-Host "Skipped Ollama check (-SkipPull)." -ForegroundColor DarkGray
 }
 
 $WizardPath = Join-Path $RepoRoot 'scripts\setup_wizard.py'
@@ -133,7 +150,8 @@ Push-Location -LiteralPath $RepoRoot
 try {
     # Prevent PS 5.1 from treating native stderr warnings as terminating errors.
     $ErrorActionPreference = 'Continue'
-    Write-Host "Installing Python dependencies with uv sync..." -ForegroundColor Cyan
+    # [3/4] Install locked Python dependencies
+    Write-Host "`n[3/4] Installing Python dependencies (uv sync --frozen)..." -ForegroundColor Cyan
     & uv sync --frozen
     $SyncCode = $LASTEXITCODE
     if ($SyncCode -ne 0) {
@@ -141,6 +159,8 @@ try {
         exit $SyncCode
     }
 
+    # [4/4] Select hardware tier and pull model
+    Write-Host "`n[4/4] Configuring hardware tier and Ollama model..." -ForegroundColor Cyan
     & uv @WizardArgs
     $ExitCode = $LASTEXITCODE
 }
@@ -154,4 +174,5 @@ if ($ExitCode -ne 0) {
     exit $ExitCode
 }
 
-Write-Host "`nSetup complete." -ForegroundColor Green
+Write-Host "`nSetup complete!" -ForegroundColor Green
+Write-Host "Run the app with: powershell -ExecutionPolicy Bypass -File .\run.ps1" -ForegroundColor Cyan
