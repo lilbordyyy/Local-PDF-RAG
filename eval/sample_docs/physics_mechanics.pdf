@@ -1,0 +1,102 @@
+%PDF-1.4
+1 0 obj
+<< /Type /Catalog /Pages 2 0 R >>
+endobj
+2 0 obj
+<< /Type /Pages /Kids [5 0 R 7 0 R 9 0 R 11 0 R] /Count 4 >>
+endobj
+3 0 obj
+<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>
+endobj
+4 0 obj
+<< /Length 636 >>
+stream
+BT
+/F1 12 Tf
+72 720 Td
+14 TL
+(Chapter 1: Newtons Laws of Motion) Tj T*
+(Newtons first law of motion states that an object remains at rest or in uniform motion in a straight line unless acted on by a net external force. This property is called inertia.) Tj T*
+(Newtons second law relates net force, mass, and acceleration. When mass is constant, the formula is F = m * a, where force F is measured in newtons \(N\), mass m in kilograms, and acceleration a in meters per second squared.) Tj T*
+(Newtons third law states that every action force has an equal and opposite reaction force acting on two different interacting bodies.) Tj T*
+ET
+endstream
+endobj
+5 0 obj
+<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 3 0 R >> >> /Contents 4 0 R >>
+endobj
+6 0 obj
+<< /Length 656 >>
+stream
+BT
+/F1 12 Tf
+72 720 Td
+14 TL
+(Chapter 2: Kinematics in One Dimension) Tj T*
+(Uniformly accelerated motion can be described with standard kinematic equations.) Tj T*
+(The velocity-time relation is v = u + a * t, where u is initial velocity and v is final velocity.) Tj T*
+(The displacement relation is s = u * t + 0.5 * a * t^2.) Tj T*
+(When time t is not given, the kinematic equation v^2 = u^2 + 2 * a * s links final velocity, initial velocity, acceleration, and displacement without time.) Tj T*
+(Near Earths surface, when air resistance is neglected, free-fall acceleration is denoted by g and uses the value g = 9.81 m/s^2 directed downward.) Tj T*
+ET
+endstream
+endobj
+7 0 obj
+<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 3 0 R >> >> /Contents 6 0 R >>
+endobj
+8 0 obj
+<< /Length 611 >>
+stream
+BT
+/F1 12 Tf
+72 720 Td
+14 TL
+(Chapter 3: Work, Energy, and Power) Tj T*
+(Mechanical work done by a constant force parallel to displacement is W = F * d.) Tj T*
+(Kinetic energy is the energy an object possesses due to its motion. The formula for kinetic energy is KE = 0.5 * m * v^2, measured in joules \(J\).) Tj T*
+(Gravitational potential energy near Earths surface is PE = m * g * h.) Tj T*
+(The work-energy theorem states that the net work done on an object equals its change in kinetic energy: W_net = delta KE.) Tj T*
+(Average power is the rate of doing work, P = W / t, measured in watts \(W\).) Tj T*
+ET
+endstream
+endobj
+9 0 obj
+<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 3 0 R >> >> /Contents 8 0 R >>
+endobj
+10 0 obj
+<< /Length 628 >>
+stream
+BT
+/F1 12 Tf
+72 720 Td
+14 TL
+(Chapter 4: Linear Momentum and Collisions) Tj T*
+(Linear momentum is defined as the product of an objects mass and velocity: p = m * v. Its SI unit is kg m/s.) Tj T*
+(Impulse equals the change in momentum produced by a net force acting over a time interval: J = F * delta t = delta p.) Tj T*
+(In a closed system with no net external force, total linear momentum is conserved.) Tj T*
+(Elastic collisions conserve both total linear momentum and total kinetic energy. Inelastic collisions conserve total linear momentum, but some kinetic energy is converted into heat, sound, or deformation.) Tj T*
+ET
+endstream
+endobj
+11 0 obj
+<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 3 0 R >> >> /Contents 10 0 R >>
+endobj
+xref
+0 12
+0000000000 65535 f 
+0000000009 00000 n 
+0000000058 00000 n 
+0000000134 00000 n 
+0000000204 00000 n 
+0000000891 00000 n 
+0000001017 00000 n 
+0000001724 00000 n 
+0000001850 00000 n 
+0000002512 00000 n 
+0000002638 00000 n 
+0000003318 00000 n 
+trailer
+<< /Size 12 /Root 1 0 R >>
+startxref
+3446
+%%EOF

@@ -1,0 +1,114 @@
+[
+  {
+    "id": "phy-1",
+    "question": "What does Newton's first law of motion state?",
+    "expected_answer": "An object remains at rest or in uniform motion in a straight line unless acted on by a net external force.",
+    "source": "physics_mechanics.pdf",
+    "page": 1
+  },
+  {
+    "id": "phy-2",
+    "question": "What is the formula for Newton's second law when mass is constant?",
+    "expected_answer": "F = m * a, where force is measured in newtons (N).",
+    "source": "physics_mechanics.pdf",
+    "page": 1
+  },
+  {
+    "id": "phy-3",
+    "question": "Which kinematic equation links final velocity, initial velocity, acceleration, and displacement without time?",
+    "expected_answer": "v^2 = u^2 + 2 * a * s.",
+    "source": "physics_mechanics.pdf",
+    "page": 2
+  },
+  {
+    "id": "phy-4",
+    "question": "How is free-fall acceleration denoted near Earth's surface and what value is used?",
+    "expected_answer": "g = 9.81 m/s^2 downward when air resistance is neglected.",
+    "source": "physics_mechanics.pdf",
+    "page": 2
+  },
+  {
+    "id": "phy-5",
+    "question": "What is the formula for kinetic energy?",
+    "expected_answer": "KE = 0.5 * m * v^2, measured in joules (J).",
+    "source": "physics_mechanics.pdf",
+    "page": 3
+  },
+  {
+    "id": "phy-6",
+    "question": "What does the work-energy theorem state?",
+    "expected_answer": "Net work done on an object equals its change in kinetic energy.",
+    "source": "physics_mechanics.pdf",
+    "page": 3
+  },
+  {
+    "id": "phy-7",
+    "question": "How is linear momentum defined and what is its SI unit?",
+    "expected_answer": "p = m * v, with SI unit kg m/s.",
+    "source": "physics_mechanics.pdf",
+    "page": 4
+  },
+  {
+    "id": "phy-8",
+    "question": "What is the difference between elastic and inelastic collisions?",
+    "expected_answer": "Elastic collisions conserve both momentum and kinetic energy; inelastic collisions conserve momentum but lose some kinetic energy.",
+    "source": "physics_mechanics.pdf",
+    "page": 4
+  },
+  {
+    "id": "stat-1",
+    "question": "When is the median preferred over the arithmetic mean?",
+    "expected_answer": "When a dataset is skewed or contains strong outliers.",
+    "source": "intro_statistics.pdf",
+    "page": 1
+  },
+  {
+    "id": "stat-2",
+    "question": "What does the interquartile range (IQR) measure?",
+    "expected_answer": "The spread of the middle 50 percent of ordered data, computed as Q3 - Q1.",
+    "source": "intro_statistics.pdf",
+    "page": 1
+  },
+  {
+    "id": "stat-3",
+    "question": "Why does sample variance divide by n - 1 instead of n?",
+    "expected_answer": "Bessel's correction reduces bias when estimating population variance from a sample.",
+    "source": "intro_statistics.pdf",
+    "page": 2
+  },
+  {
+    "id": "stat-4",
+    "question": "How is a z-score calculated and what does it represent?",
+    "expected_answer": "z = (x - mean) / standard_deviation, representing how many standard deviations a value lies from the mean.",
+    "source": "intro_statistics.pdf",
+    "page": 2
+  },
+  {
+    "id": "stat-5",
+    "question": "According to the empirical rule, what percentage of data falls within two standard deviations of the mean in a normal distribution?",
+    "expected_answer": "Approximately 95 percent of observations.",
+    "source": "intro_statistics.pdf",
+    "page": 3
+  },
+  {
+    "id": "stat-6",
+    "question": "What condition must hold for two events A and B to be independent?",
+    "expected_answer": "P(A and B) = P(A) * P(B).",
+    "source": "intro_statistics.pdf",
+    "page": 3
+  },
+  {
+    "id": "stat-7",
+    "question": "What is a Type I error in hypothesis testing?",
+    "expected_answer": "Rejecting the null hypothesis when it is actually true (false positive), bounded by alpha.",
+    "source": "intro_statistics.pdf",
+    "page": 4
+  },
+  {
+    "id": "stat-8",
+    "question": "How do you interpret a p-value less than the significance level alpha?",
+    "expected_answer": "The observed result is unlikely under the null hypothesis, so you reject the null hypothesis.",
+    "source": "intro_statistics.pdf",
+    "page": 4
+  }
+]

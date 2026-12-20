@@ -4,7 +4,41 @@ A local, offline PDF question-answering tool with page citations. No cloud APIs 
 
 ## Status
 
-Milestone 2 (`v0.2.0`): local Ollama Q&A with `[filename, p. X]` citations, 3-tier hardware presets (`config/profiles.json`), Windows setup script (`install.ps1` + `scripts/setup_wizard.py`), and Streamlit web UI (`app.py`).
+Milestone 3 (`v0.3.0`): synthetic study PDFs (`eval/sample_docs/`), ground-truth Q&A dataset (`eval/qa_dataset.json`), evaluation harness (`eval/run_eval.py`), and baseline CPU retrieval benchmarks (`eval/results.json`).
+
+## Architecture
+
+```text
+PDF files --> pypdf (page text) --> chunker (450 chars, 60 overlap)
+                                         |
+                                         v
+                           all-MiniLM-L6-v2 (CPU)
+                                         |
+                                         v
+                      data/library/ + data/index/ (FAISS)
+                                         |
+                                         v
+Question --> FAISS top-k search --> Ollama (localhost:11434) --> Answer + [filename, p. X]
+```
+
+## Benchmarks
+
+Run the evaluation harness yourself:
+
+```powershell
+uv run python eval/run_eval.py
+```
+
+Baseline results on 2 synthetic study PDFs (`physics_mechanics.pdf`, `intro_statistics.pdf`, 16 chunks, 16 Q&A pairs) recorded in `eval/results.json`:
+
+| Metric | Value | Notes |
+| :--- | :--- | :--- |
+| Embedding model | `all-MiniLM-L6-v2` | Forced to CPU |
+| Retrieval Recall@3 | `100.00%` | 16 / 16 questions |
+| Retrieval Recall@5 | `100.00%` | 16 / 16 questions |
+| Avg CPU retrieval latency | `5.69 ms` | After 1-query warm-up |
+| Citation accuracy (`qwen2.5:1.5b`) | Pending | Ollama not running on benchmark PC |
+| Citation accuracy (`qwen2.5:3b`) | Pending | Ollama not running on benchmark PC |
 
 ## Setup (Windows)
 
