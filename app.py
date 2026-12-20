@@ -148,6 +148,11 @@ def main() -> None:
             type=["pdf"],
             accept_multiple_files=True,
         )
+        enable_ocr = st.checkbox(
+            "Auto-OCR scanned pages",
+            value=True,
+            help="Runs local RapidOCR only on pages where pypdf finds no embedded text.",
+        )
         if uploaded_files and st.button("Index uploaded PDFs", type="primary"):
             with tempfile.TemporaryDirectory() as tmp_dir:
                 tmp_path = Path(tmp_dir)
@@ -157,7 +162,7 @@ def main() -> None:
                     for uploaded in uploaded_files:
                         try:
                             pdf_path = _save_uploaded_pdf(uploaded, tmp_path)
-                            count = store.add_pdf(pdf_path)
+                            count = store.add_pdf(pdf_path, enable_ocr=enable_ocr)
                         except Exception as exc:
                             _set_flash("error", f"Failed to index `{uploaded.name}`: {exc}")
                             continue

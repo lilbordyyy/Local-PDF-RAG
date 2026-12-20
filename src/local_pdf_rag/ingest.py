@@ -2,11 +2,14 @@
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 
 from pypdf import PdfReader
 from pypdf.errors import FileNotDecryptedError, PdfReadError
+
+OcrCallback = Callable[[Path, list[int]], dict[int, str]]
 
 
 @dataclass(frozen=True)
@@ -19,8 +22,12 @@ class Chunk:
     text: str
 
 
-def extract_pages(pdf_path: Path) -> list[tuple[int, str]]:
-    """Extract normalized non-empty text pages as (1-indexed page, text) pairs."""
+def extract_pages(
+    pdf_path: Path,
+    enable_ocr: bool = True,
+    ocr_fn: OcrCallback | None = None,
+) -> list[tuple[int, str]]:
+    """Extract non-empty pages as (1-indexed page, text), with OCR fallback for empty pages."""
     try:
         reader = PdfReader(str(pdf_path))
         if reader.is_encrypted:
@@ -32,7 +39,8 @@ def extract_pages(pdf_path: Path) -> list[tuple[int, str]]:
     except PdfReadError as exc:
         raise ValueError(f"PDF could not be read ({pdf_path.name}): {exc}") from exc
 
-    pages: list[tuple[int, str]] = []
+    page_map: dict[int, str] = {}
+    empty_pages: list[int] = []
     for page_num, page in enumerate(reader.pages, start=1):
         try:
             raw_text = page.extract_text() or ""
@@ -42,8 +50,22 @@ def extract_pages(pdf_path: Path) -> list[tuple[int, str]]:
             ) from exc
         normalized = " ".join(raw_text.split())
         if normalized:
-            pages.append((page_num, normalized))
-    return pages
+            page_map[page_num] = normalized
+        else:
+            empty_pages.append(page_num)
+
+    if enable_ocr and empty_pages:
+        if ocr_fn is None:
+            from local_pdf_rag.ocr import ocr_pdf_pages
+
+            ocr_fn = ocr_pdf_pages
+        ocr_map = ocr_fn(pdf_path, empty_pages)
+        for page_num, raw_ocr_text in ocr_map.items():
+            normalized = " ".join(raw_ocr_text.split())
+            if normalized:
+                page_map[int(page_num)] = normalized
+
+    return [(page_num, page_map[page_num]) for page_num in sorted(page_map)]
 
 
 def chunk_text(text: str, chunk_size: int = 450, overlap: int = 60) -> list[str]:
@@ -92,7 +114,13 @@ def chunk_text(text: str, chunk_size: int = 450, overlap: int = 60) -> list[str]
     return chunks
 
 
-def ingest_pdf(pdf_path: Path | str, chunk_size: int = 450, overlap: int = 60) -> list[Chunk]:
+def ingest_pdf(
+    pdf_path: Path | str,
+    chunk_size: int = 450,
+    overlap: int = 60,
+    enable_ocr: bool = True,
+    ocr_fn: OcrCallback | None = None,
+) -> list[Chunk]:
     """Extract and chunk a single PDF file."""
     path = Path(pdf_path)
     if not path.exists() or not path.is_file():
@@ -100,7 +128,7 @@ def ingest_pdf(pdf_path: Path | str, chunk_size: int = 450, overlap: int = 60) -
 
     source = path.name
     chunks: list[Chunk] = []
-    for page_num, page_text in extract_pages(path):
+    for page_num, page_text in extract_pages(path, enable_ocr=enable_ocr, ocr_fn=ocr_fn):
         for idx, piece in enumerate(chunk_text(page_text, chunk_size=chunk_size, overlap=overlap)):
             chunks.append(
                 Chunk(
@@ -128,9 +156,19 @@ def ingest_folder(
     folder_path: Path | str,
     chunk_size: int = 450,
     overlap: int = 60,
+    enable_ocr: bool = True,
+    ocr_fn: OcrCallback | None = None,
 ) -> list[Chunk]:
     """Extract and chunk all top-level PDF files in a folder."""
     chunks: list[Chunk] = []
     for pdf_path in list_pdf_files(folder_path):
-        chunks.extend(ingest_pdf(pdf_path, chunk_size=chunk_size, overlap=overlap))
+        chunks.extend(
+            ingest_pdf(
+                pdf_path,
+                chunk_size=chunk_size,
+                overlap=overlap,
+                enable_ocr=enable_ocr,
+                ocr_fn=ocr_fn,
+            )
+        )
     return chunks
