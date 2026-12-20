@@ -34,17 +34,19 @@ jobs:
       - name: Install uv
         uses: astral-sh/setup-uv@v5
 
-      - name: Parse install.ps1 with Windows PowerShell 5.1
+      - name: Parse PowerShell scripts with Windows PowerShell 5.1
         shell: powershell
         run: |
-          $errors = $null
-          $path = (Resolve-Path -LiteralPath ".\install.ps1").ProviderPath
-          [System.Management.Automation.Language.Parser]::ParseFile($path, [ref]$null, [ref]$errors) | Out-Null
-          if ($errors.Count -gt 0) {
-            $errors | ForEach-Object { Write-Error $_.Message }
-            exit 1
+          foreach ($script in @(".\install.ps1", ".\uninstall.ps1")) {
+            $errors = $null
+            $path = (Resolve-Path -LiteralPath $script).ProviderPath
+            [System.Management.Automation.Language.Parser]::ParseFile($path, [ref]$null, [ref]$errors) | Out-Null
+            if ($errors.Count -gt 0) {
+              $errors | ForEach-Object { Write-Error $_.Message }
+              exit 1
+            }
+            Write-Host "$script PS 5.1 AST parse: OK"
           }
-          Write-Host "install.ps1 PS 5.1 AST parse: OK"
 
       - name: Smoke-test install.ps1 (no Ollama pull)
         shell: powershell

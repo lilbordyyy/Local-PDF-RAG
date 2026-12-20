@@ -119,6 +119,14 @@ uv run ruff check .
 uv run pytest -v
 ```
 
+## Uninstall (Windows)
+
+Run the interactive uninstaller to choose what to remove (indexed PDFs, `.venv`, cached models, or Ollama). All prompts default to No:
+
+```powershell
+powershell -ExecutionPolicy Bypass -File .\uninstall.ps1
+```
+
 ## License
 
 MIT (`lilbordyyy`).
