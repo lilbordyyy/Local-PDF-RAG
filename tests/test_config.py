@@ -13,12 +13,15 @@ def test_load_profiles_contains_three_tiers() -> None:
     assert profiles["minimum"].model == "qwen2.5:1.5b"
     assert profiles["minimum"].num_ctx == 2048
     assert profiles["minimum"].top_k == 3
-    assert profiles["recommended"].model == "qwen2.5:3b"
-    assert profiles["recommended"].num_ctx == 3072
-    assert profiles["recommended"].top_k == 4
-    assert profiles["best"].model == "qwen2.5:7b"
+    assert profiles["minimum"].vision is False
+    assert profiles["recommended"].model == "gemma3:4b"
+    assert profiles["recommended"].num_ctx == 4096
+    assert profiles["recommended"].top_k == 5
+    assert profiles["recommended"].vision is True
+    assert profiles["best"].model == "qwen2.5vl:7b"
     assert profiles["best"].num_ctx == 4096
-    assert profiles["best"].top_k == 5
+    assert profiles["best"].top_k == 6
+    assert profiles["best"].vision is True
 
 
 def test_active_profile_defaults_and_roundtrip(tmp_path: Path) -> None:

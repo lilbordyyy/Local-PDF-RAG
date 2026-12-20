@@ -131,6 +131,7 @@ class VectorStore:
     def __init__(self, data_dir: Path | str = "data", embedder: Embedder | None = None) -> None:
         self.data_dir = Path(data_dir)
         self.library_dir = self.data_dir / "library"
+        self.files_dir = self.data_dir / "files"
         self.index_dir = self.data_dir / "index"
         self.manifest_path = self.library_dir / "manifest.json"
         self.faiss_index_path = self.index_dir / "faiss.index"
@@ -190,6 +191,27 @@ class VectorStore:
             return None
         return candidate
 
+    def _safe_files_path(self, safe_id: str, suffix: str = ".pdf") -> Path | None:
+        """Validate safe_id and ensure resolved path stays inside files_dir."""
+        if not SAFE_ID_PATTERN.match(safe_id) or ".." in safe_id:
+            return None
+        files_resolved = self.files_dir.resolve()
+        candidate = (self.files_dir / f"{safe_id}{suffix}").resolve()
+        if candidate.parent != files_resolved:
+            return None
+        return candidate
+
+    def get_pdf_path(self, source: str) -> Path | None:
+        """Return the stored local PDF copy for source, if available."""
+        self.reload()
+        safe_id = self._manifest.get(source)
+        if not safe_id:
+            return None
+        pdf_path = self._safe_files_path(safe_id, ".pdf")
+        if pdf_path is None or not pdf_path.exists():
+            return None
+        return pdf_path
+
     def _current_state_sig(self) -> tuple[tuple[int, int] | None, ...]:
         return (
             _file_sig(self.manifest_path),
@@ -241,6 +263,7 @@ class VectorStore:
 
     def _ensure_dirs(self) -> None:
         self.library_dir.mkdir(parents=True, exist_ok=True)
+        self.files_dir.mkdir(parents=True, exist_ok=True)
         self.index_dir.mkdir(parents=True, exist_ok=True)
 
     def _remove_library_files(self, safe_id: str) -> None:
@@ -248,6 +271,9 @@ class VectorStore:
             path = self._safe_library_path(safe_id, suffix)
             if path is not None and path.exists():
                 path.unlink()
+        pdf_path = self._safe_files_path(safe_id, ".pdf")
+        if pdf_path is not None and pdf_path.exists():
+            pdf_path.unlink()
 
     def _rebuild_index(self, manifest: dict[str, str]) -> None:
         """Rebuild and atomically persist the unified FAISS index and chunk list."""
@@ -328,11 +354,13 @@ class VectorStore:
         source: str,
         chunks: list[Chunk],
         vectors: np.ndarray,
+        source_pdf_path: Path | None = None,
     ) -> int:
         safe_id = _make_safe_id(source)
         meta_path = self._safe_library_path(safe_id, ".json")
         vec_path = self._safe_library_path(safe_id, ".npy")
-        if meta_path is None or vec_path is None:
+        stored_pdf_path = self._safe_files_path(safe_id, ".pdf")
+        if meta_path is None or vec_path is None or stored_pdf_path is None:
             raise ValueError(f"Unsafe library identifier generated for: {source}")
 
         pages = sorted({chunk.page for chunk in chunks})
@@ -342,10 +370,18 @@ class VectorStore:
             "chunks": [asdict(chunk) for chunk in chunks],
         }
 
+        old_id = self._manifest.get(source)
         _atomic_write_text(meta_path, json.dumps(meta, indent=2))
         _save_npy_atomic(vec_path, vectors)
 
-        old_id = self._manifest.get(source)
+        # Keep a local PDF copy so Vision mode can render retrieved pages on demand.
+        if source_pdf_path is not None and source_pdf_path.exists():
+            _atomic_write_bytes(stored_pdf_path, source_pdf_path.read_bytes())
+        elif old_id is not None:
+            old_pdf_path = self._safe_files_path(old_id, ".pdf")
+            if old_pdf_path is not None and old_pdf_path.exists():
+                _atomic_write_bytes(stored_pdf_path, old_pdf_path.read_bytes())
+
         new_manifest = dict(self._manifest)
         new_manifest[source] = safe_id
 
@@ -383,7 +419,7 @@ class VectorStore:
             return 0
 
         if page_range is None:
-            return self.add_chunks(path.name, new_chunks)
+            return self.add_chunks(path.name, new_chunks, source_pdf_path=path)
 
         # Merge ranged pages into any existing entry instead of erasing prior chapters.
         with self._write_lock():
@@ -396,7 +432,12 @@ class VectorStore:
 
             existing = self._load_existing_entry(path.name)
             if existing is None:
-                return self._write_entry_and_commit(path.name, new_chunks, new_vectors)
+                return self._write_entry_and_commit(
+                    path.name,
+                    new_chunks,
+                    new_vectors,
+                    source_pdf_path=path,
+                )
 
             old_chunks, old_vectors = existing
             kept_pairs = [
@@ -413,10 +454,20 @@ class VectorStore:
                 np.vstack([pair[1] for pair in combined_pairs]),
                 dtype=np.float32,
             )
-            self._write_entry_and_commit(path.name, merged_chunks, merged_vectors)
+            self._write_entry_and_commit(
+                path.name,
+                merged_chunks,
+                merged_vectors,
+                source_pdf_path=path,
+            )
             return len(new_chunks)
 
-    def add_chunks(self, source: str, chunks: list[Chunk]) -> int:
+    def add_chunks(
+        self,
+        source: str,
+        chunks: list[Chunk],
+        source_pdf_path: Path | None = None,
+    ) -> int:
         """Atomically add or replace all chunks for a single PDF source.
 
         Returns 0 without deleting an existing entry when chunks is empty.
@@ -433,7 +484,12 @@ class VectorStore:
             if vectors.shape[0] != len(chunks):
                 raise ValueError("Embedder returned a different number of vectors than chunks")
 
-            return self._write_entry_and_commit(source, chunks, vectors)
+            return self._write_entry_and_commit(
+                source,
+                chunks,
+                vectors,
+                source_pdf_path=source_pdf_path,
+            )
 
     def delete_pdf(self, source: str) -> bool:
         """Remove a PDF and its vectors from the library and rebuild the index."""

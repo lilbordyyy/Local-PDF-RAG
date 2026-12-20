@@ -25,6 +25,7 @@ from local_pdf_rag.llm import (
 )
 from local_pdf_rag.retriever import CrossEncoderReranker, HybridRetriever, RetrievalMode
 from local_pdf_rag.store import SentenceTransformerEmbedder, VectorStore
+from local_pdf_rag.vision import PageImage, VisionMode, collect_page_images, should_use_vision
 
 TIER_ORDER = ("minimum", "recommended", "best")
 
@@ -213,13 +214,36 @@ def main() -> None:
                 value=True,
                 help="Uses a local CPU cross-encoder to reorder top matches before answering.",
             )
+            vision_label = st.selectbox(
+                "Vision page reading",
+                options=["Auto (recommended)", "Always", "Off"],
+                index=0,
+                disabled=not active_profile.vision,
+                help=(
+                    "Sends up to 2 retrieved PDF page images to the local Vision model "
+                    "for graphs, diagrams, tables, and scanned pages."
+                ),
+            )
+            vision_mode: VisionMode = (
+                "always"
+                if vision_label == "Always"
+                else "off"
+                if vision_label == "Off"
+                else "auto"
+            )
 
     # Minimal main view
     st.title("local-pdf-rag")
-    st.caption(
-        "Ask questions about your PDFs and get answers with page numbers. "
-        "Text-only: cannot read graphs or diagrams visually."
-    )
+    if active_profile.vision:
+        st.caption(
+            "Ask questions about your PDFs and get answers with page numbers. "
+            "Vision enabled for graphs, diagrams, and tables."
+        )
+    else:
+        st.caption(
+            "Ask questions about your PDFs and get answers with page numbers. "
+            "Text-only preset: switch to Recommended/Best in Settings for Vision."
+        )
 
     if not status.running:
         st.warning("Ollama is not running. Start Ollama to ask questions.")
@@ -327,12 +351,21 @@ def main() -> None:
                     sources=selected_sources,
                     use_reranker=use_reranker,
                 )
+                page_images: list[PageImage] = []
+                if should_use_vision(
+                    question,
+                    results,
+                    mode=vision_mode,
+                    model_supports_vision=active_profile.vision,
+                ):
+                    page_images = collect_page_images(store, results, max_pages=2)
                 try:
                     answer_result = client.answer(
                         question=question,
                         results=results,
                         model=active_profile.model,
                         num_ctx=active_profile.num_ctx,
+                        images=[img.to_base64() for img in page_images] or None,
                     )
                 except OllamaError as exc:
                     st.error(str(exc))
@@ -347,6 +380,11 @@ def main() -> None:
                     )
                 elif not is_visual_limitation_response(answer_result.answer):
                     st.warning("No verified page citations detected in this answer.")
+                if answer_result.used_vision and page_images:
+                    st.caption(
+                        "Inspected visually: "
+                        + " · ".join(f"`{img.source}, p. {img.page}`" for img in page_images)
+                    )
                 if answer_result.unverified_citations:
                     st.warning(
                         "Double-check these page references: "
@@ -356,9 +394,13 @@ def main() -> None:
                 st.info(answer_result.answer)
 
             if results:
+                image_by_key = {(img.source, img.page): img.png_bytes for img in page_images}
                 with st.expander("View sources", expanded=False):
                     for idx, item in enumerate(results, start=1):
                         st.markdown(f"**{item.chunk.source}, p. {item.chunk.page}**")
+                        thumb = image_by_key.get((item.chunk.source, item.chunk.page))
+                        if thumb is not None:
+                            st.image(thumb, width=420)
                         st.caption(item.chunk.text)
                         if idx < len(results):
                             st.divider()
