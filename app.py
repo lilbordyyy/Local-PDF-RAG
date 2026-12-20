@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 import tempfile
 from pathlib import Path
 
@@ -15,7 +16,7 @@ from local_pdf_rag.config import (
     load_profiles,
     save_active_profile,
 )
-from local_pdf_rag.llm import OllamaClient, OllamaError
+from local_pdf_rag.llm import OllamaClient, OllamaError, OllamaStatus
 from local_pdf_rag.retriever import HybridRetriever, RetrievalMode
 from local_pdf_rag.store import VectorStore
 
@@ -25,13 +26,20 @@ TIER_ORDER = ("minimum", "recommended", "best")
 def _get_store() -> VectorStore:
     if "vector_store" not in st.session_state:
         st.session_state["vector_store"] = VectorStore(data_dir=DEFAULT_DATA_DIR)
-    return st.session_state["vector_store"]
+    store = st.session_state["vector_store"]
+    store.reload()
+    return store
 
 
 def _get_retriever(store: VectorStore) -> HybridRetriever:
     if "retriever" not in st.session_state:
         st.session_state["retriever"] = HybridRetriever(store)
     return st.session_state["retriever"]
+
+
+@st.cache_data(ttl=10, show_spinner=False)
+def _cached_ollama_status(base_url: str) -> OllamaStatus:
+    return OllamaClient(base_url=base_url).check_status()
 
 
 def _ordered_profile_keys(profiles: dict) -> list[str]:
@@ -43,10 +51,33 @@ def _ordered_profile_keys(profiles: dict) -> list[str]:
 
 
 def _save_uploaded_pdf(uploaded_file, target_dir: Path) -> Path:
-    safe_name = Path(uploaded_file.name).name
-    dest = target_dir / safe_name
+    raw_name = str(uploaded_file.name or "")
+    safe_name = re.split(r"[/\\]", raw_name)[-1].strip()
+    if not safe_name or safe_name in {".", ".."}:
+        raise ValueError(f"Invalid uploaded filename: {raw_name!r}")
+    base_dir = target_dir.resolve()
+    dest = (base_dir / safe_name).resolve()
+    if dest.parent != base_dir:
+        raise ValueError(f"Unsafe upload path rejected: {raw_name!r}")
     dest.write_bytes(uploaded_file.getvalue())
     return dest
+
+
+def _set_flash(kind: str, message: str) -> None:
+    st.session_state.setdefault("flash_messages", []).append((kind, message))
+
+
+def _render_flash_messages() -> None:
+    messages = st.session_state.pop("flash_messages", [])
+    for kind, message in messages:
+        if kind == "success":
+            st.success(message)
+        elif kind == "warning":
+            st.warning(message)
+        elif kind == "error":
+            st.error(message)
+        else:
+            st.info(message)
 
 
 def main() -> None:
@@ -80,11 +111,13 @@ def main() -> None:
             f"Context: `{active_profile.num_ctx}` | Default top_k: `{active_profile.top_k}`"
         )
 
-        # Live Ollama status check
-        status = client.check_status()
+        # Cached Ollama status check with manual refresh.
+        if st.button("Refresh Ollama status"):
+            _cached_ollama_status.clear()
+        status = _cached_ollama_status(DEFAULT_OLLAMA_URL)
         if not status.running:
             st.error("Ollama is not running at localhost:11434.")
-            st.caption("Start Ollama, then refresh this page.")
+            st.caption("Start Ollama, then click Refresh Ollama status.")
         elif client.has_model(active_profile.model, status=status):
             st.success(f"Ollama ready: `{active_profile.model}`")
         else:
@@ -119,11 +152,29 @@ def main() -> None:
             with tempfile.TemporaryDirectory() as tmp_dir:
                 tmp_path = Path(tmp_dir)
                 total_chunks = 0
+                indexed_files = 0
                 with st.spinner("Extracting text and building local CPU embeddings..."):
                     for uploaded in uploaded_files:
-                        pdf_path = _save_uploaded_pdf(uploaded, tmp_path)
-                        total_chunks += store.add_pdf(pdf_path)
-            st.success(f"Indexed {len(uploaded_files)} file(s), {total_chunks} chunk(s).")
+                        try:
+                            pdf_path = _save_uploaded_pdf(uploaded, tmp_path)
+                            count = store.add_pdf(pdf_path)
+                        except Exception as exc:
+                            _set_flash("error", f"Failed to index `{uploaded.name}`: {exc}")
+                            continue
+                        if count == 0:
+                            _set_flash(
+                                "warning",
+                                f"`{pdf_path.name}` produced 0 chunks "
+                                "(likely scanned or image-only PDF).",
+                            )
+                        else:
+                            indexed_files += 1
+                            total_chunks += count
+                if indexed_files > 0:
+                    _set_flash(
+                        "success",
+                        f"Indexed {indexed_files} file(s), {total_chunks} chunk(s).",
+                    )
             st.rerun()
 
         st.divider()
@@ -147,10 +198,13 @@ def main() -> None:
                         selected_sources.append(source)
                 with col_del:
                     if st.button("Del", key=f"del::{source}", help=f"Delete {source}"):
-                        store.delete_pdf(source)
+                        if store.delete_pdf(source):
+                            _set_flash("info", f"Deleted `{source}` from library.")
                         st.rerun()
 
     # Main view
+    _render_flash_messages()
+
     question = st.text_input(
         "Ask a question about your PDFs",
         placeholder="Example: What is the formula for kinetic energy?",
@@ -193,10 +247,16 @@ def main() -> None:
                 st.markdown(answer_result.answer)
                 if answer_result.citations:
                     st.caption(
-                        "Citations: " + ", ".join(f"`[{c}]`" for c in answer_result.citations)
+                        "Verified citations: "
+                        + ", ".join(f"`[{c}]`" for c in answer_result.citations)
                     )
                 else:
-                    st.warning("No inline [filename, p. X] citations detected in the response.")
+                    st.warning("No verified [filename, p. X] citations detected in the response.")
+                if answer_result.unverified_citations:
+                    st.warning(
+                        "Unverified citations not in retrieved excerpts: "
+                        + ", ".join(f"`[{c}]`" for c in answer_result.unverified_citations)
+                    )
             else:
                 st.info(answer_result.answer)
 

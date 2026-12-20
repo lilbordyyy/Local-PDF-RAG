@@ -6,6 +6,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from pypdf import PdfReader
+from pypdf.errors import FileNotDecryptedError, PdfReadError
 
 
 @dataclass(frozen=True)
@@ -20,10 +21,25 @@ class Chunk:
 
 def extract_pages(pdf_path: Path) -> list[tuple[int, str]]:
     """Extract normalized non-empty text pages as (1-indexed page, text) pairs."""
-    reader = PdfReader(str(pdf_path))
+    try:
+        reader = PdfReader(str(pdf_path))
+        if reader.is_encrypted:
+            decrypt_result = reader.decrypt("")
+            if decrypt_result == 0:
+                raise ValueError(f"PDF is password-protected: {pdf_path.name}")
+    except FileNotDecryptedError as exc:
+        raise ValueError(f"PDF is password-protected: {pdf_path.name}") from exc
+    except PdfReadError as exc:
+        raise ValueError(f"PDF could not be read ({pdf_path.name}): {exc}") from exc
+
     pages: list[tuple[int, str]] = []
     for page_num, page in enumerate(reader.pages, start=1):
-        raw_text = page.extract_text() or ""
+        try:
+            raw_text = page.extract_text() or ""
+        except Exception as exc:
+            raise ValueError(
+                f"Failed to extract page {page_num} from {pdf_path.name}: {exc}"
+            ) from exc
         normalized = " ".join(raw_text.split())
         if normalized:
             pages.append((page_num, normalized))
@@ -45,6 +61,7 @@ def chunk_text(text: str, chunk_size: int = 450, overlap: int = 60) -> list[str]
 
     chunks: list[str] = []
     length = len(cleaned)
+    min_step = max(1, chunk_size - overlap)
     start = 0
     while start < length:
         end = min(start + chunk_size, length)
@@ -61,9 +78,15 @@ def chunk_text(text: str, chunk_size: int = 450, overlap: int = 60) -> list[str]
         if end >= length:
             break
 
-        next_start = max(start + 1, end - overlap)
+        next_start = max(end - overlap, start + min_step)
+        if next_start < length and cleaned[next_start] != " " and cleaned[next_start - 1] != " ":
+            word_break = cleaned.find(" ", next_start, end)
+            if word_break != -1 and word_break + 1 < length:
+                next_start = word_break + 1
         while next_start < length and cleaned[next_start] == " ":
             next_start += 1
+        if next_start <= start:
+            next_start = start + 1
         start = next_start
 
     return chunks
@@ -90,18 +113,24 @@ def ingest_pdf(pdf_path: Path | str, chunk_size: int = 450, overlap: int = 60) -
     return chunks
 
 
+def list_pdf_files(folder_path: Path | str) -> list[Path]:
+    """Return sorted top-level PDF files matched case-insensitively (.pdf / .PDF)."""
+    folder = Path(folder_path)
+    if not folder.exists() or not folder.is_dir():
+        raise NotADirectoryError(f"Folder not found: {folder}")
+    return sorted(
+        (p for p in folder.iterdir() if p.is_file() and p.suffix.lower() == ".pdf"),
+        key=lambda p: p.name.lower(),
+    )
+
+
 def ingest_folder(
     folder_path: Path | str,
     chunk_size: int = 450,
     overlap: int = 60,
 ) -> list[Chunk]:
     """Extract and chunk all top-level PDF files in a folder."""
-    folder = Path(folder_path)
-    if not folder.exists() or not folder.is_dir():
-        raise NotADirectoryError(f"Folder not found: {folder}")
-
     chunks: list[Chunk] = []
-    for pdf_path in sorted(folder.glob("*.pdf")):
-        if pdf_path.is_file():
-            chunks.extend(ingest_pdf(pdf_path, chunk_size=chunk_size, overlap=overlap))
+    for pdf_path in list_pdf_files(folder_path):
+        chunks.extend(ingest_pdf(pdf_path, chunk_size=chunk_size, overlap=overlap))
     return chunks

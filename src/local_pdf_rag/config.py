@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import json
+import os
+import tempfile
 from dataclasses import asdict, dataclass
 from pathlib import Path
 
@@ -53,19 +55,24 @@ def load_active_profile(
     profiles = load_profiles(profiles_path)
     path = Path(profile_path)
     if path.exists():
-        raw = json.loads(path.read_text(encoding="utf-8"))
-        tier_id = str(raw.get("tier") or raw.get("id") or DEFAULT_TIER)
-        if tier_id in profiles:
-            return profiles[tier_id]
-        return HardwareProfile(
-            id=tier_id,
-            label=str(raw.get("label", tier_id)),
-            target_hardware=str(raw.get("target_hardware", "Custom")),
-            model=str(raw["model"]),
-            approx_memory=str(raw.get("approx_memory", "Unknown")),
-            num_ctx=int(raw.get("num_ctx", 3072)),
-            top_k=int(raw.get("top_k", 4)),
-        )
+        try:
+            raw = json.loads(path.read_text(encoding="utf-8"))
+            if not isinstance(raw, dict):
+                raise ValueError("Profile JSON must be an object")
+            tier_id = str(raw.get("tier") or raw.get("id") or DEFAULT_TIER)
+            if tier_id in profiles:
+                return profiles[tier_id]
+            return HardwareProfile(
+                id=tier_id,
+                label=str(raw.get("label", tier_id)),
+                target_hardware=str(raw.get("target_hardware", "Custom")),
+                model=str(raw["model"]),
+                approx_memory=str(raw.get("approx_memory", "Unknown")),
+                num_ctx=int(raw.get("num_ctx", 3072)),
+                top_k=int(raw.get("top_k", 4)),
+            )
+        except (json.JSONDecodeError, KeyError, TypeError, ValueError, OSError):
+            pass
     if DEFAULT_TIER in profiles:
         return profiles[DEFAULT_TIER]
     return next(iter(profiles.values()))
@@ -75,9 +82,18 @@ def save_active_profile(
     profile: HardwareProfile,
     profile_path: Path | str = DEFAULT_ACTIVE_PROFILE_PATH,
 ) -> Path:
-    """Save the selected hardware profile to disk."""
+    """Atomically save the selected hardware profile to disk."""
     path = Path(profile_path)
     path.parent.mkdir(parents=True, exist_ok=True)
     payload = {"tier": profile.id, **asdict(profile)}
-    path.write_text(json.dumps(payload, indent=2) + "\n", encoding="utf-8")
+    text = json.dumps(payload, indent=2) + "\n"
+    fd, tmp_name = tempfile.mkstemp(dir=str(path.parent), suffix=".tmp")
+    tmp_path = Path(tmp_name)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as handle:
+            handle.write(text)
+        os.replace(tmp_path, path)
+    finally:
+        if tmp_path.exists():
+            tmp_path.unlink(missing_ok=True)
     return path

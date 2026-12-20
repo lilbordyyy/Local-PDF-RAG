@@ -12,21 +12,34 @@ from local_pdf_rag.store import VectorStore
 
 
 def test_tokenize_preserves_formulas_and_subparts() -> None:
-    tokens = tokenize("Use W_net = delta KE and v^2 = u^2 + 2*a*s with n-1.")
+    tokens = tokenize("Use W_net = delta KE, Δx, σ, Ω, and v^2 = u^2 + 2*a*s with n-1.")
     assert "w_net" in tokens
     assert "net" in tokens
     assert "v^2" in tokens
     assert "n-1" in tokens
+    assert "σ" in tokens or "ω" in tokens
 
 
-def test_hybrid_retriever_validation() -> None:
-    store = VectorStore(data_dir=Path("."), embedder=FakeEmbedder())
+def test_hybrid_retriever_validation(tmp_path: Path) -> None:
+    store = VectorStore(data_dir=tmp_path / "store", embedder=FakeEmbedder())
     with pytest.raises(ValueError):
         HybridRetriever(store, rrf_k=0)
 
     retriever = HybridRetriever(store)
     with pytest.raises(ValueError):
         retriever.retrieve("force", mode="invalid")  # type: ignore[arg-type]
+
+
+def test_single_chunk_bm25_plus_and_empty_sources(tmp_path: Path) -> None:
+    pdf = make_pdf(tmp_path / "single.pdf", ["Thermodynamics studies entropy and heat."])
+    store = VectorStore(data_dir=tmp_path / "store", embedder=FakeEmbedder())
+    store.add_pdf(pdf)
+    retriever = HybridRetriever(store)
+
+    hits = retriever.retrieve("entropy", top_k=3, mode="hybrid")
+    assert len(hits) == 1
+    assert hits[0].chunk.source == "single.pdf"
+    assert retriever.retrieve("entropy", top_k=3, mode="hybrid", sources=[]) == []
 
 
 def test_semantic_mode_matches_store_search(tmp_path: Path) -> None:

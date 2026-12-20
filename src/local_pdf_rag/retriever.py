@@ -5,24 +5,26 @@ from __future__ import annotations
 import re
 from typing import Literal
 
-from rank_bm25 import BM25Okapi
+from rank_bm25 import BM25Plus
 
 from local_pdf_rag.ingest import Chunk
 from local_pdf_rag.store import SearchResult, VectorStore
 
 RetrievalMode = Literal["semantic", "hybrid"]
 
-TOKEN_PATTERN = re.compile(r"[a-z0-9]+(?:[._^/-][a-z0-9]+)*|[a-z0-9]+")
+# Matches Unicode word tokens (including Greek/accents) and compound formulas (W_net, v^2, n-1).
+TOKEN_PATTERN = re.compile(
+    r"[^\W_]+(?:[._^/-][^\W_]+)*|[ΔσΩαβγθλμπρτφωΣΠ∫√±≈≠≤≥]"
+)
 
 
 def tokenize(text: str) -> list[str]:
-    """Tokenize text while preserving formulas, numbers, and syllabus terms."""
+    """Tokenize text while preserving formulas, Unicode/Greek symbols, and syllabus terms."""
     lowered = text.lower()
     raw_tokens = TOKEN_PATTERN.findall(lowered)
     tokens: list[str] = []
     for tok in raw_tokens:
         tokens.append(tok)
-        # Also emit sub-parts for compound terms like v^2, w_net, or n-1.
         if any(sep in tok for sep in ("_", "-", "^", "/", ".")):
             parts = [p for p in re.split(r"[._^/-]+", tok) if p]
             if len(parts) > 1:
@@ -39,11 +41,12 @@ class HybridRetriever:
         self.store = store
         self.rrf_k = rrf_k
         self._cached_revision: int = -1
-        self._bm25: BM25Okapi | None = None
+        self._bm25: BM25Plus | None = None
         self._bm25_chunks: tuple[Chunk, ...] = ()
 
     def _ensure_bm25(self) -> None:
         """Rebuild the in-memory BM25 index only when the store changes."""
+        self.store.reload()
         if self._cached_revision == self.store.revision:
             return
         chunks = self.store.chunks
@@ -53,7 +56,7 @@ class HybridRetriever:
             self._bm25 = None
             return
         corpus = [tokenize(chunk.text) for chunk in chunks]
-        self._bm25 = BM25Okapi(corpus)
+        self._bm25 = BM25Plus(corpus)
 
     def _bm25_rank(
         self,
@@ -94,9 +97,15 @@ class HybridRetriever:
         if mode != "hybrid":
             raise ValueError(f"Unsupported retrieval mode: {mode}")
 
+        if sources is not None:
+            allowed_sources = set(sources)
+            if not allowed_sources:
+                return []
+        else:
+            allowed_sources = None
+
         candidate_k = max(top_k * 4, 20)
         semantic_results = self.store.search(query, top_k=candidate_k, sources=sources)
-        allowed_sources = set(sources) if sources else None
         bm25_chunks = self._bm25_rank(query, allowed_sources=allowed_sources, limit=candidate_k)
 
         if not semantic_results and not bm25_chunks:

@@ -64,6 +64,13 @@ def test_ingest_pdf_assigns_deterministic_chunk_ids(tmp_path: Path) -> None:
 
 def test_ingest_folder_reads_all_pdfs_sorted(tmp_path: Path) -> None:
     make_pdf(tmp_path / "b_stats.pdf", ["Mean is the arithmetic average."])
-    make_pdf(tmp_path / "a_chem.pdf", ["Atomic number equals proton count."])
+    make_pdf(tmp_path / "a_chem.PDF", ["Atomic number equals proton count."])
     chunks = ingest_folder(tmp_path)
-    assert [chunk.source for chunk in chunks] == ["a_chem.pdf", "b_stats.pdf"]
+    assert [chunk.source for chunk in chunks] == ["a_chem.PDF", "b_stats.pdf"]
+
+
+def test_chunk_text_large_overlap_makes_steady_progress() -> None:
+    words = [f"term{i}" for i in range(40)]
+    text = " ".join(words)
+    chunks = chunk_text(text, chunk_size=60, overlap=40)
+    assert 2 <= len(chunks) <= 20
