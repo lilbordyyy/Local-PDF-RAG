@@ -208,16 +208,30 @@ def verify_citations(
     citations: list[str],
     results: list[SearchResult],
 ) -> tuple[list[str], tuple[str, ...]]:
-    """Split extracted citations into verified vs unverified against retrieved chunks."""
-    allowed = {
-        normalize_citation(f"{item.chunk.source}, p. {item.chunk.page}").lower()
-        for item in results
-    }
+    """Split extracted citations into verified vs unverified against retrieved chunks.
+
+    Accepts exact '[file.pdf, p. X]' matches as well as stem-only '[file, p. X]'
+    citations when the model omits the trailing '.pdf' extension.
+    """
+    allowed_map: dict[str, str] = {}
+    for item in results:
+        canonical = normalize_citation(f"{item.chunk.source}, p. {item.chunk.page}")
+        allowed_map[canonical.lower()] = canonical
+        stem = re.sub(r"\.pdf$", "", item.chunk.source, flags=re.IGNORECASE).strip()
+        if stem and stem != item.chunk.source:
+            stem_key = normalize_citation(f"{stem}, p. {item.chunk.page}").lower()
+            allowed_map.setdefault(stem_key, canonical)
+
     verified: list[str] = []
+    seen_verified: set[str] = set()
     unverified: list[str] = []
     for citation in citations:
-        if citation.lower() in allowed:
-            verified.append(citation)
+        matched = allowed_map.get(citation.lower())
+        if matched is not None:
+            key = matched.lower()
+            if key not in seen_verified:
+                seen_verified.add(key)
+                verified.append(matched)
         else:
             unverified.append(citation)
     return verified, tuple(unverified)

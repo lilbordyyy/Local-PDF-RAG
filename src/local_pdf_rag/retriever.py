@@ -5,6 +5,7 @@ from __future__ import annotations
 import math
 import re
 import threading
+from pathlib import Path
 from typing import Literal, Protocol
 
 from rank_bm25 import BM25Okapi
@@ -125,7 +126,10 @@ class HybridRetriever:
         if not chunks:
             self._bm25 = None
             return
-        corpus = [tokenize(chunk.text, remove_stopwords=True) for chunk in chunks]
+        corpus = [
+            tokenize(f"{Path(chunk.source).stem} {chunk.text}", remove_stopwords=True)
+            for chunk in chunks
+        ]
         if sum(len(doc) for doc in corpus) == 0:
             self._bm25 = None
             return

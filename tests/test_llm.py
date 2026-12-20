@@ -370,3 +370,22 @@ def test_build_prompt_includes_image_labels_when_vision_used() -> None:
     assert "Attached page images:" in prompt
     assert "Image 1: [Physics_Ch4.pdf, p. 2]" in prompt
     assert "attached page image(s)" in prompt
+
+
+def test_verify_citations_accepts_missing_pdf_extension() -> None:
+    from local_pdf_rag.llm import verify_citations
+
+    results = [
+        SearchResult(
+            chunk=Chunk(
+                chunk_id="A-S Result-2026.pdf::p1::c0",
+                source="A-S Result-2026.pdf",
+                page=1,
+                text="Chemistry 1 mark 89/120.",
+            ),
+            score=0.95,
+        )
+    ]
+    verified, unverified = verify_citations(["A-S Result-2026, p. 1"], results)
+    assert verified == ["A-S Result-2026.pdf, p. 1"]
+    assert unverified == ()
