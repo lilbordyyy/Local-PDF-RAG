@@ -319,7 +319,7 @@ def main() -> None:
                 with st.expander("View sources", expanded=False):
                     for idx, item in enumerate(results, start=1):
                         st.markdown(f"**{item.chunk.source}, p. {item.chunk.page}**")
-                        st.write(item.chunk.text)
+                        st.caption(item.chunk.text)
                         if idx < len(results):
                             st.divider()
 
