@@ -1,0 +1,154 @@
+"""Mocked unit tests for Ollama client, citation extraction, and grounding."""
+
+from __future__ import annotations
+
+import json
+import urllib.error
+from unittest.mock import MagicMock, patch
+
+import pytest
+
+from local_pdf_rag.ingest import Chunk
+from local_pdf_rag.llm import (
+    NOT_FOUND_MESSAGE,
+    OllamaClient,
+    OllamaError,
+    OllamaStatus,
+    build_prompt,
+    extract_citations,
+)
+from local_pdf_rag.store import SearchResult
+
+
+def _sample_results() -> list[SearchResult]:
+    return [
+        SearchResult(
+            chunk=Chunk(
+                chunk_id="Physics_Ch4.pdf::p2::c0",
+                source="Physics_Ch4.pdf",
+                page=2,
+                text="Ohms law states that voltage equals current times resistance (V = IR).",
+            ),
+            score=0.91,
+        ),
+        SearchResult(
+            chunk=Chunk(
+                chunk_id="Physics_Ch4.pdf::p5::c0",
+                source="Physics_Ch4.pdf",
+                page=5,
+                text="Electrical power equals voltage times current (P = VI).",
+            ),
+            score=0.77,
+        ),
+    ]
+
+
+def _mock_http_response(payload: dict) -> MagicMock:
+    response = MagicMock()
+    response.read.return_value = json.dumps(payload).encode("utf-8")
+    response.__enter__.return_value = response
+    response.__exit__.return_value = False
+    return response
+
+
+def test_build_prompt_enforces_strict_citations_and_fallback() -> None:
+    prompt = build_prompt("What is Ohms law?", _sample_results())
+    assert "[Physics_Ch4.pdf, p. 2]" in prompt
+    assert "[Physics_Ch4.pdf, p. 5]" in prompt
+    assert "[filename, p. X]" in prompt
+    assert NOT_FOUND_MESSAGE in prompt
+
+
+def test_extract_citations_deduplicates_and_preserves_order() -> None:
+    text = (
+        "Voltage equals IR [Physics_Ch4.pdf, p. 2]. "
+        "Power equals VI [Physics_Ch4.pdf, p. 5]. "
+        "Recall again [Physics_Ch4.pdf, p. 2]."
+    )
+    assert extract_citations(text) == ["Physics_Ch4.pdf, p. 2", "Physics_Ch4.pdf, p. 5"]
+
+
+def test_check_status_and_has_model_mocked() -> None:
+    client = OllamaClient(base_url="http://localhost:11434")
+    tags_payload = {"models": [{"name": "qwen2.5:3b"}, {"name": "qwen2.5:1.5b"}]}
+
+    with patch("urllib.request.urlopen", return_value=_mock_http_response(tags_payload)):
+        status = client.check_status()
+
+    assert status.running is True
+    assert status.models == ["qwen2.5:1.5b", "qwen2.5:3b"]
+    assert client.has_model("qwen2.5:3b", status=status) is True
+    assert client.has_model("qwen2.5:7b", status=status) is False
+
+    with patch(
+        "urllib.request.urlopen",
+        side_effect=urllib.error.URLError("connection refused"),
+    ):
+        down_status = client.check_status()
+
+    assert down_status == OllamaStatus(
+        running=False,
+        models=[],
+        error=down_status.error,
+    )
+    assert client.has_model("qwen2.5:3b", status=down_status) is False
+
+
+def test_answer_returns_citations_when_grounded() -> None:
+    client = OllamaClient()
+    results = _sample_results()
+    mock_reply = {"response": "Voltage equals current times resistance [Physics_Ch4.pdf, p. 2]."}
+
+    with patch("urllib.request.urlopen", return_value=_mock_http_response(mock_reply)) as mock_open:
+        result = client.answer(
+            question="What is Ohms law?",
+            results=results,
+            model="qwen2.5:3b",
+            num_ctx=3072,
+        )
+
+    assert mock_open.call_count == 1
+    assert result.found is True
+    assert result.citations == ["Physics_Ch4.pdf, p. 2"]
+    assert result.sources == results
+    assert result.model == "qwen2.5:3b"
+
+
+def test_answer_returns_not_found_without_calling_ollama_when_no_chunks() -> None:
+    client = OllamaClient()
+    with patch("urllib.request.urlopen") as mock_open:
+        result = client.answer(question="Unrelated?", results=[], model="qwen2.5:3b")
+
+    mock_open.assert_not_called()
+    assert result.found is False
+    assert result.answer == NOT_FOUND_MESSAGE
+    assert result.citations == []
+
+
+def test_answer_detects_not_found_response_from_model() -> None:
+    client = OllamaClient()
+    mock_reply = {"response": NOT_FOUND_MESSAGE}
+
+    with patch("urllib.request.urlopen", return_value=_mock_http_response(mock_reply)):
+        result = client.answer(
+            question="What is photosynthesis?",
+            results=_sample_results(),
+            model="qwen2.5:1.5b",
+            num_ctx=2048,
+        )
+
+    assert result.found is False
+    assert result.answer == NOT_FOUND_MESSAGE
+    assert result.citations == []
+
+
+def test_generate_raises_ollama_error_on_unreachable_server() -> None:
+    client = OllamaClient()
+    with (
+        patch(
+            "urllib.request.urlopen",
+            side_effect=urllib.error.URLError("connection refused"),
+        ),
+        pytest.raises(OllamaError),
+    ):
+        client.generate(prompt="hello", model="qwen2.5:3b")
