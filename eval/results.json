@@ -1,8 +1,8 @@
 {
-  "timestamp_utc": "2026-12-20T09:58:46.033085+00:00",
+  "timestamp_utc": "2026-12-20T16:38:43.499857+00:00",
   "docs_count": 2,
   "chunks_count": 16,
-  "index_time_ms": 5447.16,
+  "index_time_ms": 5650.19,
   "retrieval": {
     "embedding_model": "all-MiniLM-L6-v2",
     "device": "cpu",
@@ -11,28 +11,24 @@
       "recall_at_1": 0.95,
       "recall_at_3": 1.0,
       "recall_at_5": 1.0,
-      "avg_latency_ms": 4.8
+      "avg_latency_ms": 5.09
     },
     "hybrid": {
       "recall_at_1": 0.95,
       "recall_at_3": 1.0,
       "recall_at_5": 1.0,
-      "avg_latency_ms": 4.98
+      "avg_latency_ms": 4.97
     }
   },
-  "ollama_available": false,
+  "ollama_available": true,
   "generation": [
     {
-      "model": "qwen2.5:1.5b",
-      "status": "pending_ollama_not_running",
-      "citation_accuracy": null,
-      "avg_latency_ms": null
-    },
-    {
       "model": "qwen2.5:3b",
-      "status": "pending_ollama_not_running",
-      "citation_accuracy": null,
-      "avg_latency_ms": null
+      "status": "ok",
+      "num_questions": 20,
+      "errors": 0,
+      "citation_accuracy": 1.0,
+      "avg_latency_ms": 2623.63
     }
   ],
   "details": {
@@ -44,7 +40,7 @@
         "hit_at_1": true,
         "hit_at_3": true,
         "hit_at_5": true,
-        "latency_ms": 4.14,
+        "latency_ms": 4.75,
         "top_result": "physics_mechanics.pdf, p. 1"
       },
       {
@@ -54,7 +50,7 @@
         "hit_at_1": true,
         "hit_at_3": true,
         "hit_at_5": true,
-        "latency_ms": 4.65,
+        "latency_ms": 4.95,
         "top_result": "physics_mechanics.pdf, p. 1"
       },
       {
@@ -64,7 +60,7 @@
         "hit_at_1": true,
         "hit_at_3": true,
         "hit_at_5": true,
-        "latency_ms": 5.1,
+        "latency_ms": 5.21,
         "top_result": "physics_mechanics.pdf, p. 2"
       },
       {
@@ -74,7 +70,7 @@
         "hit_at_1": true,
         "hit_at_3": true,
         "hit_at_5": true,
-        "latency_ms": 4.52,
+        "latency_ms": 5.11,
         "top_result": "physics_mechanics.pdf, p. 2"
       },
       {
@@ -84,7 +80,7 @@
         "hit_at_1": true,
         "hit_at_3": true,
         "hit_at_5": true,
-        "latency_ms": 4.52,
+        "latency_ms": 5.43,
         "top_result": "physics_mechanics.pdf, p. 3"
       },
       {
@@ -94,7 +90,7 @@
         "hit_at_1": true,
         "hit_at_3": true,
         "hit_at_5": true,
-        "latency_ms": 5.02,
+        "latency_ms": 5.39,
         "top_result": "physics_mechanics.pdf, p. 3"
       },
       {
@@ -104,7 +100,7 @@
         "hit_at_1": true,
         "hit_at_3": true,
         "hit_at_5": true,
-        "latency_ms": 5.03,
+        "latency_ms": 5.47,
         "top_result": "physics_mechanics.pdf, p. 4"
       },
       {
@@ -114,7 +110,7 @@
         "hit_at_1": true,
         "hit_at_3": true,
         "hit_at_5": true,
-        "latency_ms": 4.99,
+        "latency_ms": 5.04,
         "top_result": "physics_mechanics.pdf, p. 4"
       },
       {
@@ -124,7 +120,7 @@
         "hit_at_1": true,
         "hit_at_3": true,
         "hit_at_5": true,
-        "latency_ms": 5.18,
+        "latency_ms": 5.34,
         "top_result": "intro_statistics.pdf, p. 1"
       },
       {
@@ -134,7 +130,7 @@
         "hit_at_1": true,
         "hit_at_3": true,
         "hit_at_5": true,
-        "latency_ms": 4.82,
+        "latency_ms": 5.66,
         "top_result": "intro_statistics.pdf, p. 1"
       },
       {
@@ -144,7 +140,7 @@
         "hit_at_1": true,
         "hit_at_3": true,
         "hit_at_5": true,
-        "latency_ms": 4.7,
+        "latency_ms": 4.99,
         "top_result": "intro_statistics.pdf, p. 2"
       },
       {
@@ -154,7 +150,7 @@
         "hit_at_1": true,
         "hit_at_3": true,
         "hit_at_5": true,
-        "latency_ms": 4.55,
+        "latency_ms": 5.59,
         "top_result": "intro_statistics.pdf, p. 2"
       },
       {
@@ -164,7 +160,7 @@
         "hit_at_1": true,
         "hit_at_3": true,
         "hit_at_5": true,
-        "latency_ms": 5.52,
+        "latency_ms": 5.06,
         "top_result": "intro_statistics.pdf, p. 3"
       },
       {
@@ -174,7 +170,7 @@
         "hit_at_1": true,
         "hit_at_3": true,
         "hit_at_5": true,
-        "latency_ms": 4.25,
+        "latency_ms": 4.81,
         "top_result": "intro_statistics.pdf, p. 3"
       },
       {
@@ -184,7 +180,7 @@
         "hit_at_1": true,
         "hit_at_3": true,
         "hit_at_5": true,
-        "latency_ms": 4.38,
+        "latency_ms": 4.3,
         "top_result": "intro_statistics.pdf, p. 4"
       },
       {
@@ -194,7 +190,7 @@
         "hit_at_1": true,
         "hit_at_3": true,
         "hit_at_5": true,
-        "latency_ms": 4.79,
+        "latency_ms": 4.97,
         "top_result": "intro_statistics.pdf, p. 4"
       },
       {
@@ -204,7 +200,7 @@
         "hit_at_1": true,
         "hit_at_3": true,
         "hit_at_5": true,
-        "latency_ms": 5.81,
+        "latency_ms": 5.06,
         "top_result": "physics_mechanics.pdf, p. 3"
       },
       {
@@ -214,7 +210,7 @@
         "hit_at_1": false,
         "hit_at_3": true,
         "hit_at_5": true,
-        "latency_ms": 4.77,
+        "latency_ms": 5.42,
         "top_result": "physics_mechanics.pdf, p. 3"
       },
       {
@@ -224,7 +220,7 @@
         "hit_at_1": true,
         "hit_at_3": true,
         "hit_at_5": true,
-        "latency_ms": 4.88,
+        "latency_ms": 4.76,
         "top_result": "intro_statistics.pdf, p. 1"
       },
       {
@@ -234,7 +230,7 @@
         "hit_at_1": true,
         "hit_at_3": true,
         "hit_at_5": true,
-        "latency_ms": 4.31,
+        "latency_ms": 4.52,
         "top_result": "intro_statistics.pdf, p. 4"
       }
     ],
@@ -246,7 +242,7 @@
         "hit_at_1": true,
         "hit_at_3": true,
         "hit_at_5": true,
-        "latency_ms": 5.9,
+        "latency_ms": 5.73,
         "top_result": "physics_mechanics.pdf, p. 1"
       },
       {
@@ -256,7 +252,7 @@
         "hit_at_1": true,
         "hit_at_3": true,
         "hit_at_5": true,
-        "latency_ms": 4.97,
+        "latency_ms": 5.26,
         "top_result": "physics_mechanics.pdf, p. 1"
       },
       {
@@ -266,7 +262,7 @@
         "hit_at_1": true,
         "hit_at_3": true,
         "hit_at_5": true,
-        "latency_ms": 4.79,
+        "latency_ms": 5.8,
         "top_result": "physics_mechanics.pdf, p. 2"
       },
       {
@@ -276,7 +272,7 @@
         "hit_at_1": true,
         "hit_at_3": true,
         "hit_at_5": true,
-        "latency_ms": 5.54,
+        "latency_ms": 4.56,
         "top_result": "physics_mechanics.pdf, p. 2"
       },
       {
@@ -286,7 +282,7 @@
         "hit_at_1": true,
         "hit_at_3": true,
         "hit_at_5": true,
-        "latency_ms": 5.1,
+        "latency_ms": 4.42,
         "top_result": "physics_mechanics.pdf, p. 3"
       },
       {
@@ -296,7 +292,7 @@
         "hit_at_1": true,
         "hit_at_3": true,
         "hit_at_5": true,
-        "latency_ms": 5.15,
+        "latency_ms": 5.02,
         "top_result": "physics_mechanics.pdf, p. 3"
       },
       {
@@ -306,7 +302,7 @@
         "hit_at_1": true,
         "hit_at_3": true,
         "hit_at_5": true,
-        "latency_ms": 5.13,
+        "latency_ms": 5.54,
         "top_result": "physics_mechanics.pdf, p. 4"
       },
       {
@@ -316,7 +312,7 @@
         "hit_at_1": true,
         "hit_at_3": true,
         "hit_at_5": true,
-        "latency_ms": 4.94,
+        "latency_ms": 4.89,
         "top_result": "physics_mechanics.pdf, p. 4"
       },
       {
@@ -326,7 +322,7 @@
         "hit_at_1": true,
         "hit_at_3": true,
         "hit_at_5": true,
-        "latency_ms": 4.89,
+        "latency_ms": 5.31,
         "top_result": "intro_statistics.pdf, p. 1"
       },
       {
@@ -336,7 +332,7 @@
         "hit_at_1": true,
         "hit_at_3": true,
         "hit_at_5": true,
-        "latency_ms": 5.02,
+        "latency_ms": 4.34,
         "top_result": "intro_statistics.pdf, p. 1"
       },
       {
@@ -346,7 +342,7 @@
         "hit_at_1": true,
         "hit_at_3": true,
         "hit_at_5": true,
-        "latency_ms": 4.77,
+        "latency_ms": 4.6,
         "top_result": "intro_statistics.pdf, p. 2"
       },
       {
@@ -356,7 +352,7 @@
         "hit_at_1": true,
         "hit_at_3": true,
         "hit_at_5": true,
-        "latency_ms": 4.41,
+        "latency_ms": 4.18,
         "top_result": "intro_statistics.pdf, p. 2"
       },
       {
@@ -366,7 +362,7 @@
         "hit_at_1": true,
         "hit_at_3": true,
         "hit_at_5": true,
-        "latency_ms": 5.36,
+        "latency_ms": 5.18,
         "top_result": "intro_statistics.pdf, p. 3"
       },
       {
@@ -376,7 +372,7 @@
         "hit_at_1": true,
         "hit_at_3": true,
         "hit_at_5": true,
-        "latency_ms": 4.52,
+        "latency_ms": 4.35,
         "top_result": "intro_statistics.pdf, p. 3"
       },
       {
@@ -386,7 +382,7 @@
         "hit_at_1": true,
         "hit_at_3": true,
         "hit_at_5": true,
-        "latency_ms": 4.22,
+        "latency_ms": 4.32,
         "top_result": "intro_statistics.pdf, p. 4"
       },
       {
@@ -396,7 +392,7 @@
         "hit_at_1": true,
         "hit_at_3": true,
         "hit_at_5": true,
-        "latency_ms": 5.0,
+        "latency_ms": 5.04,
         "top_result": "intro_statistics.pdf, p. 4"
       },
       {
@@ -406,7 +402,7 @@
         "hit_at_1": true,
         "hit_at_3": true,
         "hit_at_5": true,
-        "latency_ms": 4.92,
+        "latency_ms": 6.24,
         "top_result": "physics_mechanics.pdf, p. 3"
       },
       {
@@ -416,7 +412,7 @@
         "hit_at_1": false,
         "hit_at_3": true,
         "hit_at_5": true,
-        "latency_ms": 5.13,
+        "latency_ms": 4.75,
         "top_result": "physics_mechanics.pdf, p. 3"
       },
       {
@@ -426,7 +422,7 @@
         "hit_at_1": true,
         "hit_at_3": true,
         "hit_at_5": true,
-        "latency_ms": 4.41,
+        "latency_ms": 4.42,
         "top_result": "intro_statistics.pdf, p. 1"
       },
       {
@@ -436,7 +432,7 @@
         "hit_at_1": true,
         "hit_at_3": true,
         "hit_at_5": true,
-        "latency_ms": 5.36,
+        "latency_ms": 5.37,
         "top_result": "intro_statistics.pdf, p. 4"
       }
     ]

@@ -1,5 +1,7 @@
 # local-pdf-rag
 
+[![CI](https://github.com/lilbordyyy/local-pdf-rag/actions/workflows/ci.yml/badge.svg)](https://github.com/lilbordyyy/local-pdf-rag/actions/workflows/ci.yml)
+
 A local, offline PDF question-answering tool with exact `[filename, p. X]` page citations. No cloud APIs or API keys required.
 
 ## Status
@@ -100,15 +102,14 @@ Small smoke benchmark on 2 synthetic study PDFs (`physics_mechanics.pdf`, `intro
 
 | Retrieval Mode | Recall@1 | Recall@3 | Recall@5 | Avg CPU Latency |
 | :--- | :--- | :--- | :--- | :--- |
-| Semantic Only (FAISS, `all-MiniLM-L6-v2`) | `95.00%` | `100.00%` | `100.00%` | `4.80 ms` |
-| Hybrid (BM25Plus + FAISS RRF) | `95.00%` | `100.00%` | `100.00%` | `4.98 ms` |
+| Semantic Only (FAISS, `all-MiniLM-L6-v2`) | `95.00%` | `100.00%` | `100.00%` | `5.09 ms` |
+| Hybrid (`BM25Plus` + FAISS RRF) | `95.00%` | `100.00%` | `100.00%` | `4.97 ms` |
 
-| Generation Model | Citation Accuracy | Avg Latency | Notes |
-| :--- | :--- | :--- | :--- |
-| `qwen2.5:1.5b` | Pending | Pending | Ollama not running on benchmark PC |
-| `qwen2.5:3b` | Pending | Pending | Ollama not running on benchmark PC |
+| Generation Model | Retrieval Mode | Citation Accuracy | Avg Latency | Errors |
+| :--- | :--- | :--- | :--- | :--- |
+| `qwen2.5:3b` (Recommended, 4 GB preset) | Hybrid | `100.00%` (20/20) | `2,623.63 ms` | `0` |
 
-Hybrid retrieval adds roughly `0.18 ms` per query on this corpus while preserving exact symbol, Unicode/Greek, and formula matching alongside semantic search.
+Hybrid retrieval runs in roughly `5 ms` per query on CPU while keeping exact symbol, Unicode/Greek, and formula matching alongside semantic search.
 
 ## Tests and Linting
 
