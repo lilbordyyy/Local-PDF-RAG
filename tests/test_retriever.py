@@ -140,3 +140,30 @@ def test_reranker_reorders_candidates_and_can_be_disabled(tmp_path: Path) -> Non
     bypassed = retriever.retrieve("when is my exam?", top_k=2, mode="hybrid", use_reranker=False)
     assert reranker.calls == 1
     assert len(bypassed) == 2
+
+
+def test_bm25_handles_stopword_only_corpus_without_zero_division(tmp_path: Path) -> None:
+    pdf = make_pdf(tmp_path / "stopwords.pdf", ["the and of to is"])
+    store = VectorStore(data_dir=tmp_path / "store", embedder=FakeEmbedder())
+    store.add_pdf(pdf)
+    retriever = HybridRetriever(store)
+    assert retriever._bm25_rank("the", allowed_sources=None, limit=2) == []
+
+
+def test_reranker_failure_falls_back_gracefully(tmp_path: Path) -> None:
+    class FailingReranker:
+        def score(self, query: str, texts: list[str]) -> list[float]:
+            raise RuntimeError("offline cache missing")
+
+    pdf = make_pdf(
+        tmp_path / "notes.pdf",
+        ["Alpha page text.", "Beta page text."],
+    )
+    store = VectorStore(data_dir=tmp_path / "store", embedder=FakeEmbedder())
+    store.add_pdf(pdf)
+    retriever = HybridRetriever(store, reranker=FailingReranker())
+
+    results = retriever.retrieve("Alpha", top_k=2, mode="hybrid", use_reranker=True)
+    assert len(results) == 2
+    assert retriever.last_rerank_error is not None
+    assert "offline" in retriever.last_rerank_error

@@ -14,7 +14,7 @@ from typing import Any
 from local_pdf_rag.config import DEFAULT_OLLAMA_URL, load_profiles
 from local_pdf_rag.ingest import list_pdf_files
 from local_pdf_rag.llm import OllamaClient, OllamaError, extract_citations, normalize_citation
-from local_pdf_rag.retriever import HybridRetriever, RetrievalMode
+from local_pdf_rag.retriever import CrossEncoderReranker, HybridRetriever, RetrievalMode
 from local_pdf_rag.store import Embedder, SearchResult, VectorStore
 
 EVAL_DIR = Path(__file__).resolve().parent
@@ -121,6 +121,7 @@ def evaluate_generation(
     num_ctx: int = 3072,
     top_k: int = 4,
     mode: RetrievalMode = "hybrid",
+    rerank: bool = False,
 ) -> dict[str, Any]:
     """Measure Citation Accuracy and average generation latency for a local Ollama model."""
     if not dataset:
@@ -133,7 +134,8 @@ def evaluate_generation(
             "num_questions": 0,
         }
 
-    retriever = HybridRetriever(store)
+    reranker = CrossEncoderReranker() if rerank else None
+    retriever = HybridRetriever(store, reranker=reranker)
     correct = 0
     latencies_ms: list[float] = []
     errors = 0
@@ -142,7 +144,8 @@ def evaluate_generation(
         question = str(row["question"])
         expected_source = str(row["source"])
         expected_page = int(row["page"])
-        results = retriever.retrieve(question, top_k=top_k, mode=mode)
+        target = normalize_citation(f"{expected_source}, p. {expected_page}").lower()
+        results = retriever.retrieve(question, top_k=top_k, mode=mode, use_reranker=rerank)
 
         start = time.perf_counter()
         try:
@@ -154,10 +157,8 @@ def evaluate_generation(
             )
             elapsed_ms = (time.perf_counter() - start) * 1000.0
             latencies_ms.append(elapsed_ms)
-            if answer.found and citation_matches(
-                " ".join(f"[{c}]" for c in answer.citations),
-                expected_source,
-                expected_page,
+            if answer.found and any(
+                normalize_citation(c).lower() == target for c in answer.citations
             ):
                 correct += 1
         except OllamaError:
@@ -183,6 +184,7 @@ def run_evaluation(
     ollama_url: str = DEFAULT_OLLAMA_URL,
     models: list[str] | None = None,
     skip_llm: bool = False,
+    rerank: bool = False,
 ) -> dict[str, Any]:
     """Run full retrieval evaluation and optional Ollama model evaluation."""
     dataset = json.loads(dataset_path.read_text(encoding="utf-8"))
@@ -226,6 +228,7 @@ def run_evaluation(
                                 model=model,
                                 num_ctx=matched_profile.num_ctx,
                                 top_k=matched_profile.top_k,
+                                rerank=rerank,
                             )
                         )
                     else:
@@ -287,6 +290,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--ollama-url", default=DEFAULT_OLLAMA_URL)
     parser.add_argument("--models", nargs="*", default=None)
     parser.add_argument("--skip-llm", action="store_true")
+    parser.add_argument("--rerank", action="store_true")
     args = parser.parse_args(argv)
 
     report = run_evaluation(
@@ -295,6 +299,7 @@ def main(argv: list[str] | None = None) -> int:
         ollama_url=args.ollama_url,
         models=args.models,
         skip_llm=args.skip_llm,
+        rerank=args.rerank,
     )
     output_path = Path(args.output)
     output_path.parent.mkdir(parents=True, exist_ok=True)

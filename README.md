@@ -81,7 +81,7 @@ uv run local-pdf-rag list
 Search indexed PDFs (`--mode hybrid` is default; pass `--mode semantic` for vector-only search):
 
 ```powershell
-uv run local-pdf-rag query "What does J = F * delta t = delta p represent?" --top-k 5
+uv run local-pdf-rag query "What does J = F * delta t = delta p represent?" --top-k 5 --rerank
 uv run local-pdf-rag query "Ohms law" --mode semantic --source Physics_Ch4.pdf
 ```
 
@@ -100,7 +100,9 @@ Delete a PDF from the library:
 uv run local-pdf-rag delete Physics_Ch4.pdf
 ```
 
-Data is stored locally in `data/library/` (per-PDF chunk metadata and vectors) and `data/index/` (FAISS index).
+Data is stored locally in `data/library/` (per-PDF chunk metadata and vectors), `data/files/` (local PDF copies used by Vision page reading), and `data/index/` (FAISS index and embedding model metadata).
+
+Upgrading from `v1.x` to `v2.0.0`: delete `data\` (or run `uninstall.ps1` and pick option 1) and re-add your PDFs so vectors use `BAAI/bge-small-en-v1.5` and `data/files/` is populated for Vision.
 
 ## Smoke Benchmark
 

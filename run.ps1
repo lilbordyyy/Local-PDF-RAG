@@ -141,9 +141,11 @@ finally {
     Pop-Location
     if ($null -ne $OllamaProc -and -not $OllamaProc.HasExited) {
         try {
+            & taskkill /PID $OllamaProc.Id /T /F 2>$null | Out-Null
+        }
+        catch {
             Stop-Process -Id $OllamaProc.Id -Force -ErrorAction SilentlyContinue
         }
-        catch {}
     }
 }
 

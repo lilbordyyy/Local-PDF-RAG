@@ -14,26 +14,13 @@ from local_pdf_rag.store import SearchResult, VectorStore
 
 VisionMode = Literal["auto", "always", "off"]
 
-_VISUAL_KEYWORDS = (
-    "graph",
-    "diagram",
-    "figure",
-    "fig ",
-    "fig.",
-    "curve",
-    "chart",
-    "plot",
-    "table",
-    "timetable",
-    "schedule",
-    "image",
-    "picture",
-    "sketch",
-    "axis",
-    "axes",
-    "circuit",
-    "certificate",
+_VISUAL_KEYWORDS_PATTERN = re.compile(
+    r"\b(?:graph|diagram|figure|fig\.?|curve|chart|plot|table|timetable|schedule|"
+    r"image|picture|sketch|axis|axes|circuit|certificate)\b",
+    re.IGNORECASE,
 )
+_MD_TABLE_PATTERN = re.compile(r"^\s*\|?\s*:?-{3,}:?\s*\|", re.MULTILINE)
+_URL_PATTERN = re.compile(r"https?://\S+", re.IGNORECASE)
 _MERGED_OCR_PATTERN = re.compile(r"[A-Za-z]{24,}")
 
 
@@ -61,14 +48,14 @@ def should_use_vision(
     if mode == "always":
         return True
 
-    lowered_q = question.lower()
-    if any(keyword in lowered_q for keyword in _VISUAL_KEYWORDS):
+    if _VISUAL_KEYWORDS_PATTERN.search(question):
         return True
 
     for item in results:
-        if "| --- |" in item.chunk.text:
+        text = item.chunk.text
+        if _MD_TABLE_PATTERN.search(text):
             return True
-        if _MERGED_OCR_PATTERN.search(item.chunk.text):
+        if _MERGED_OCR_PATTERN.search(_URL_PATTERN.sub(" ", text)):
             return True
     return False
 

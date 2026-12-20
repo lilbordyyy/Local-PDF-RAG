@@ -24,7 +24,11 @@ from local_pdf_rag.llm import (
     is_visual_limitation_response,
 )
 from local_pdf_rag.retriever import CrossEncoderReranker, HybridRetriever, RetrievalMode
-from local_pdf_rag.store import SentenceTransformerEmbedder, VectorStore
+from local_pdf_rag.store import (
+    EmbeddingModelMismatchError,
+    SentenceTransformerEmbedder,
+    VectorStore,
+)
 from local_pdf_rag.vision import PageImage, VisionMode, collect_page_images, should_use_vision
 
 TIER_ORDER = ("minimum", "recommended", "best")
@@ -108,7 +112,7 @@ def _render_assistant_message(entry: dict) -> None:
         citations = entry.get("citations") or []
         if citations:
             st.caption("Pages cited: " + " · ".join(f"`{c}`" for c in citations))
-        elif not is_visual_limitation_response(entry["answer"]):
+        elif entry.get("used_vision") or not is_visual_limitation_response(entry["answer"]):
             st.warning("No verified page citations detected in this answer.")
         inspected = entry.get("inspected_pages") or []
         if entry.get("used_vision") and inspected:
@@ -124,21 +128,51 @@ def _render_assistant_message(entry: dict) -> None:
 
     sources = entry.get("sources") or []
     if sources:
+        shown_thumbs: set[tuple[str, int]] = set()
         with st.expander("View sources", expanded=False):
             for idx, src in enumerate(sources, start=1):
                 st.markdown(f"**{src['source']}, p. {src['page']}**")
+                key = (str(src["source"]), int(src["page"]))
                 thumb = src.get("thumb")
-                if thumb is not None:
+                if thumb is not None and key not in shown_thumbs:
                     st.image(thumb, width=420)
+                    shown_thumbs.add(key)
                 st.caption(src["text"])
                 if idx < len(sources):
                     st.divider()
 
 
+_ANAPHORA_PATTERN = re.compile(
+    r"\b(?:it|its|that|this|they|them|those|he|she|step|above|same)\b",
+    re.IGNORECASE,
+)
+
+
+def _expand_followup_query(question: str, chat_history: list[dict]) -> str:
+    """Append the previous question during retrieval for short/anaphoric follow-ups."""
+    if not chat_history:
+        return question
+    words = question.split()
+    if len(words) <= 7 or _ANAPHORA_PATTERN.search(question):
+        prev_q = str(chat_history[-1].get("question", "")).strip()
+        if prev_q:
+            return f"{prev_q} {question}"
+    return question
+
+
 def main() -> None:
     st.set_page_config(page_title="local-pdf-rag", layout="centered")
 
-    store = _get_store()
+    try:
+        store = _get_store()
+    except EmbeddingModelMismatchError as exc:
+        st.title("local-pdf-rag")
+        st.error(str(exc))
+        st.info(
+            "Your indexed PDFs were built with an older embedding model (`v1.x`). "
+            "Remove the `data\\` folder (or run `uninstall.ps1` option 1) and re-add your PDFs."
+        )
+        return
     retriever = _get_retriever(store)
     profiles = load_profiles()
     active_profile = load_active_profile(DEFAULT_ACTIVE_PROFILE_PATH)
@@ -348,13 +382,14 @@ def main() -> None:
                                 page_range=parsed_range,
                                 ocr_scale=1.5,
                                 ocr_progress_cb=_on_ocr_progress,
+                                stage_cb=status_text.write,
                             )
                         except Exception as exc:
                             _set_flash("error", f"Could not read `{file_label}`: {exc}")
                             continue
 
-                        status_text.write("Building embeddings & saving index...")
                         progress_bar.progress(1.0)
+                        status_text.write(f"Finished `{file_label}`.")
                         if count == 0:
                             hint = (
                                 "Turn on **Read scanned pages (OCR)** in Settings."
@@ -395,13 +430,18 @@ def main() -> None:
                 st.markdown(clean_q)
             with st.chat_message("assistant"):
                 with st.spinner("Thinking..."):
+                    retrieval_query = _expand_followup_query(clean_q, chat_history)
                     results = retriever.retrieve(
-                        clean_q,
+                        retrieval_query,
                         top_k=top_k,
                         mode=retrieval_mode,
                         sources=selected_sources,
                         use_reranker=use_reranker,
                     )
+                    if retriever.last_rerank_error:
+                        st.caption(
+                            "Smart reranking unavailable offline; using hybrid ranking."
+                        )
                     page_images: list[PageImage] = []
                     if should_use_vision(
                         clean_q,
@@ -411,6 +451,7 @@ def main() -> None:
                     ):
                         page_images = collect_page_images(store, results, max_pages=2)
                     prior_turns = [(t["question"], t["answer"]) for t in chat_history[-3:]]
+                    image_labels = [(img.source, img.page) for img in page_images]
                     try:
                         answer_result = client.answer(
                             question=clean_q,
@@ -419,6 +460,7 @@ def main() -> None:
                             num_ctx=active_profile.num_ctx,
                             images=[img.to_base64() for img in page_images] or None,
                             history=prior_turns or None,
+                            image_labels=image_labels or None,
                         )
                     except OllamaError as exc:
                         st.error(str(exc))
@@ -445,6 +487,11 @@ def main() -> None:
                 }
                 _render_assistant_message(turn_record)
                 chat_history.append(turn_record)
+                # Keep raw PNG bytes bounded to the last 4 turns in session state.
+                if len(chat_history) > 4:
+                    for old_turn in chat_history[:-4]:
+                        for src in old_turn.get("sources") or []:
+                            src["thumb"] = None
 
 
 if __name__ == "__main__":

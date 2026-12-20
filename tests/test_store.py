@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from pathlib import Path
 
+import pytest
 from conftest import FakeEmbedder, make_pdf
 
 from local_pdf_rag.store import VectorStore
@@ -162,5 +163,57 @@ def test_page_range_merge_preserves_other_pages_and_rotates_id(tmp_path: Path) -
     assert store.list_pdfs() == [{"source": "book.pdf", "chunks": 2, "pages": 2}]
     pages = sorted(c.page for c in store.chunks)
     assert pages == [1, 3]
+
+
+def test_embedding_model_mismatch_and_corrupt_index_rebuild(tmp_path: Path) -> None:
+    import json
+
+    from local_pdf_rag.store import EmbeddingModelMismatchError
+
+    class NamedEmbedder(FakeEmbedder):
+        def __init__(self, model_name: str) -> None:
+            super().__init__()
+            self.model_name = model_name
+
+    pdf_path = make_pdf(tmp_path / "doc.pdf", ["Thermodynamics entropy page one."])
+    data_dir = tmp_path / "store"
+    store = VectorStore(data_dir=data_dir, embedder=NamedEmbedder("model-a"))
+    assert store.add_pdf(pdf_path) == 1
+
+    with pytest.raises(EmbeddingModelMismatchError):
+        VectorStore(data_dir=data_dir, embedder=NamedEmbedder("model-b"))
+
+    # Corrupt index files; reloading with the matching model should rebuild from library/.
+    (data_dir / "index" / "chunks.json").write_text("{corrupt", encoding="utf-8")
+    (data_dir / "index" / "faiss.index").write_bytes(b"corrupt")
+    rebuilt = VectorStore(data_dir=data_dir, embedder=NamedEmbedder("model-a"))
+    assert len(rebuilt.chunks) == 1
+    meta = json.loads((data_dir / "index" / "meta.json").read_text(encoding="utf-8"))
+    assert meta["embedding_model"] == "model-a"
+
+
+def test_page_range_merge_rejects_different_pdf_hash(tmp_path: Path) -> None:
+    pdf_a = make_pdf(tmp_path / "notes.pdf", ["First document page one."])
+    store = VectorStore(data_dir=tmp_path / "store", embedder=FakeEmbedder())
+    assert store.add_pdf(pdf_a, page_range=(1, 1)) == 1
+
+    other_dir = tmp_path / "other"
+    other_dir.mkdir()
+    pdf_b = make_pdf(other_dir / "notes.pdf", ["Different file page one.", "Page two."])
+    with pytest.raises(ValueError, match="differs from the existing indexed copy"):
+        store.add_pdf(pdf_b, page_range=(2, 2))
+
+
+def test_chunk_sort_key_orders_numeric_chunk_indices() -> None:
+    from local_pdf_rag.ingest import Chunk
+    from local_pdf_rag.store import _chunk_sort_key
+
+    chunks = [
+        Chunk("doc.pdf::p1::c10", "doc.pdf", 1, "ten"),
+        Chunk("doc.pdf::p1::c2", "doc.pdf", 1, "two"),
+        Chunk("doc.pdf::p1::c1", "doc.pdf", 1, "one"),
+    ]
+    ordered = sorted(chunks, key=_chunk_sort_key)
+    assert [c.text for c in ordered] == ["one", "two", "ten"]
 
 
