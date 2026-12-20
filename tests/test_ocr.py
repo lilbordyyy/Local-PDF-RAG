@@ -19,7 +19,7 @@ def test_extract_text_from_result_handles_empty_and_lines() -> None:
         ([[0, 0], [10, 0], [10, 10], [0, 10]], "Simple   harmonic", 0.99),
         ([[0, 12], [10, 12], [10, 22], [0, 22]], "motion curve", 0.98),
     ]
-    assert extract_text_from_result(sample) == "Simple harmonic motion curve"
+    assert extract_text_from_result(sample) == "Simple harmonic\nmotion curve"
 
 
 def test_extract_pages_runs_ocr_only_for_empty_pages(tmp_path: Path) -> None:
@@ -99,7 +99,7 @@ def test_extract_text_two_column_with_header_and_spacing() -> None:
         (_rect_box(55, 140, 180, 158), "Left two.", 0.99),
     ]
     result = extract_text_from_result(sample, page_width=1000.0)
-    assert result == "Chapter 10 Header Left one. Left two. Right one. Right two."
+    assert result == "Chapter 10 Header\nLeft one.\nLeft two.\nRight one.\nRight two."
 
 
 def test_extract_text_single_column_reads_top_to_bottom() -> None:
@@ -110,7 +110,7 @@ def test_extract_text_single_column_reads_top_to_bottom() -> None:
         (_rect_box(100, 140, 700, 160), "Second line.", 0.99),
     ]
     result = extract_text_from_result(sample, page_width=800.0)
-    assert result == "First line. Second line. Third line."
+    assert result == "First line.\nSecond line.\nThird line."
 
 
 def test_extract_text_handles_ndarray_boxes_centered_number_and_mid_header() -> None:
@@ -128,8 +128,8 @@ def test_extract_text_handles_ndarray_boxes_centered_number_and_mid_header() -> 
     ]
     result = extract_text_from_result(sample, page_width=1000.0)
     assert result == (
-        "14 Top left. Top left 2. Top right. Top right 2. "
-        "Section Two Bot left. Bot right."
+        "14\nTop left.\nTop left 2.\nTop right.\nTop right 2.\n"
+        "Section Two\nBot left.\nBot right."
     )
 
 
@@ -154,3 +154,27 @@ def test_parse_page_range_validation() -> None:
         parse_page_range("10-3")
     with pytest.raises(ValueError):
         parse_page_range("abc")
+
+
+def test_extract_text_table_keeps_rows_together_without_column_split() -> None:
+    rows = [
+        ("Subject", "Code", "Date", "Time"),
+        ("Chemistry", "WCH1101", "09/10/2025", "14:00"),
+        ("Mathematics", "WME0101", "13/10/2025", "14:00"),
+        ("Physics", "WPH1301", "17/10/2025", "14:00"),
+    ]
+    sample = []
+    col_xs = [(40, 200), (260, 420), (480, 660), (740, 900)]
+    for row_idx, cols in enumerate(rows):
+        y1 = 80 + row_idx * 40
+        y2 = y1 + 20
+        for (x1, x2), text in zip(col_xs, cols, strict=False):
+            sample.append((_rect_box(x1, y1, x2, y2), text, 0.99))
+
+    result = extract_text_from_result(sample, page_width=1000.0)
+    assert result.splitlines() == [
+        "Subject Code Date Time",
+        "Chemistry WCH1101 09/10/2025 14:00",
+        "Mathematics WME0101 13/10/2025 14:00",
+        "Physics WPH1301 17/10/2025 14:00",
+    ]

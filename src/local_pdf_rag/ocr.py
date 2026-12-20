@@ -83,10 +83,10 @@ def _vertical_overlap_ratio(a: _OcrBox, b: _OcrBox) -> float:
     return overlap / min(a.height, b.height)
 
 
-def _order_region_text(boxes: list[_OcrBox]) -> str:
-    """Group boxes into reading lines using fixed line anchors, then join left-to-right."""
+def _group_boxes_into_lines(boxes: list[_OcrBox]) -> list[list[_OcrBox]]:
+    """Group boxes into horizontal reading lines using fixed line anchors."""
     if not boxes:
-        return ""
+        return []
     line_tol = max(4.0, 0.6 * float(median(b.height for b in boxes)))
     ordered = sorted(boxes, key=lambda b: (b.y_center, b.x_min))
 
@@ -102,13 +102,45 @@ def _order_region_text(boxes: list[_OcrBox]) -> str:
             lines.append([box])
             anchors.append(box)
 
-    line_strings: list[str] = []
     for line in lines:
         line.sort(key=lambda b: b.x_min)
-        joined = " ".join(b.text for b in line if b.text)
+    return lines
+
+
+def _looks_like_table(boxes: list[_OcrBox], width: float) -> bool:
+    """Return True when OCR boxes align into a multi-column table/timetable."""
+    if len(boxes) < 9 or width <= 0.0:
+        return False
+    lines = _group_boxes_into_lines(boxes)
+    multi_box_lines = [line for line in lines if len(line) >= 2]
+    if not multi_box_lines:
+        return False
+
+    min_gap = 0.015 * width
+    table_like_lines = 0
+    for line in multi_box_lines:
+        if len(line) < 3:
+            continue
+        gaps = sum(
+            1
+            for prev_box, next_box in zip(line, line[1:], strict=False)
+            if next_box.x_min - prev_box.x_max >= min_gap
+        )
+        if gaps >= 2:
+            table_like_lines += 1
+
+    return table_like_lines >= 3 and (table_like_lines / len(multi_box_lines)) >= 0.3
+
+
+def _order_region_text(boxes: list[_OcrBox]) -> str:
+    """Group boxes into reading lines using fixed line anchors, preserving newlines."""
+    lines = _group_boxes_into_lines(boxes)
+    line_strings: list[str] = []
+    for line in lines:
+        joined = " ".join(" ".join(b.text.split()) for b in line if b.text.strip())
         if joined:
             line_strings.append(joined)
-    return " ".join(" ".join(line_strings).split())
+    return "\n".join(line_strings)
 
 
 def _find_vertical_gutter(
@@ -212,6 +244,11 @@ def extract_text_from_result(
     if width <= 0.0:
         return _order_region_text(boxes)
 
+    # Multi-column timetables/certificates should keep aligned rows together instead
+    # of splitting left and right halves across a vertical gutter.
+    if _looks_like_table(boxes, width=width):
+        return _order_region_text(boxes)
+
     narrow_boxes = [b for b in boxes if b.width <= 0.52 * width]
     wide_boxes = [b for b in boxes if b.width > 0.52 * width]
     gutter_x = _find_vertical_gutter(narrow_boxes, origin=origin, width=width)
@@ -254,7 +291,7 @@ def extract_text_from_result(
         sections.append(_order_region_text(left))
         sections.append(_order_region_text(right))
 
-    return " ".join(part for part in sections if part)
+    return "\n".join(part for part in sections if part)
 
 
 def ocr_pdf_pages(

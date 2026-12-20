@@ -1,16 +1,31 @@
-"""PDF text extraction and overlapping character chunking."""
+"""PDF text extraction (structure-preserving Markdown) and overlapping chunking."""
 
 from __future__ import annotations
 
+import re
 from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 
-from pypdf import PdfReader
-from pypdf.errors import FileNotDecryptedError, PdfReadError
+import pymupdf
+import pymupdf4llm
 
 OcrCallback = Callable[[Path, list[int]], dict[int, str]]
 ProgressCallback = Callable[[int, int, int], None]
+
+DEFAULT_CHUNK_SIZE = 900
+DEFAULT_CHUNK_OVERLAP = 120
+
+_HORIZONTAL_WS = re.compile(r"[ \t]+")
+_EXCESS_NEWLINES = re.compile(r"\n{3,}")
+
+
+def _normalize_page_text(text: str) -> str:
+    """Normalize horizontal whitespace while preserving line and paragraph breaks."""
+    normalized = text.replace("\r\n", "\n").replace("\r", "\n")
+    lines = [_HORIZONTAL_WS.sub(" ", line).strip() for line in normalized.split("\n")]
+    joined = "\n".join(lines)
+    return _EXCESS_NEWLINES.sub("\n\n", joined).strip()
 
 
 def parse_page_range(spec: str) -> tuple[int, int] | None:
@@ -53,34 +68,76 @@ def extract_pages(
     ocr_progress_cb: ProgressCallback | None = None,
     min_text_chars: int = 20,
 ) -> list[tuple[int, str]]:
-    """Extract non-empty pages as (1-indexed page, text), with OCR fallback for sparse pages."""
+    """Extract non-empty pages as (1-indexed page, Markdown text), with OCR fallback."""
     try:
-        reader = PdfReader(str(pdf_path))
-        if reader.is_encrypted:
-            decrypt_result = reader.decrypt("")
-            if decrypt_result == 0:
-                raise ValueError(f"PDF is password-protected: {pdf_path.name}")
-    except FileNotDecryptedError as exc:
-        raise ValueError(f"PDF is password-protected: {pdf_path.name}") from exc
-    except PdfReadError as exc:
+        doc = pymupdf.open(str(pdf_path))
+    except (pymupdf.FileDataError, RuntimeError, OSError) as exc:
         raise ValueError(f"PDF could not be read ({pdf_path.name}): {exc}") from exc
 
     page_map: dict[int, str] = {}
     ocr_candidates: list[int] = []
-    for page_num, page in enumerate(reader.pages, start=1):
-        if page_range is not None and not (page_range[0] <= page_num <= page_range[1]):
-            continue
+    try:
+        if doc.is_encrypted:
+            if not doc.authenticate(""):
+                raise ValueError(f"PDF is password-protected: {pdf_path.name}")
+
+        total_pages = len(doc)
+        if total_pages == 0:
+            return []
+
+        if page_range is not None:
+            start_idx = max(0, page_range[0] - 1)
+            end_idx = min(total_pages - 1, page_range[1] - 1)
+            if start_idx > end_idx:
+                return []
+            zero_based_pages = list(range(start_idx, end_idx + 1))
+        else:
+            zero_based_pages = list(range(total_pages))
+
         try:
-            raw_text = page.extract_text() or ""
+            raw_pages = pymupdf4llm.to_markdown(
+                doc,
+                pages=zero_based_pages,
+                page_chunks=True,
+                show_progress=False,
+                use_ocr=False,
+            )
         except Exception as exc:
             raise ValueError(
-                f"Failed to extract page {page_num} from {pdf_path.name}: {exc}"
+                f"Failed to extract text from {pdf_path.name}: {exc}"
             ) from exc
-        normalized = " ".join(raw_text.split())
-        if normalized:
-            page_map[page_num] = normalized
-        if len(normalized) < min_text_chars:
-            ocr_candidates.append(page_num)
+
+        for idx, entry in enumerate(raw_pages):
+            if idx < len(zero_based_pages) and len(raw_pages) == len(zero_based_pages):
+                page_num = zero_based_pages[idx] + 1
+            else:
+                meta = entry.get("metadata", {}) if isinstance(entry, dict) else {}
+                raw_pnum = meta.get("page_number")
+                if raw_pnum is not None:
+                    page_num = int(raw_pnum)
+                elif isinstance(meta.get("page"), int):
+                    page_num = meta["page"] + 1
+                elif idx < len(zero_based_pages):
+                    page_num = zero_based_pages[idx] + 1
+                else:
+                    continue
+
+            raw_text = entry.get("text", "") if isinstance(entry, dict) else str(entry)
+            normalized = _normalize_page_text(raw_text)
+            if normalized:
+                page_map[page_num] = normalized
+            if len(normalized) < min_text_chars:
+                ocr_candidates.append(page_num)
+
+        # Ensure any selected page missing from raw_pages still gets OCR'd.
+        seen_pages = set(page_map) | set(ocr_candidates)
+        for z_idx in zero_based_pages:
+            p_num = z_idx + 1
+            if p_num not in seen_pages:
+                ocr_candidates.append(p_num)
+        ocr_candidates.sort()
+    finally:
+        doc.close()
 
     if enable_ocr and ocr_candidates:
         if ocr_fn is None:
@@ -95,7 +152,7 @@ def extract_pages(
         else:
             ocr_map = ocr_fn(pdf_path, ocr_candidates)
         for page_num, raw_ocr_text in ocr_map.items():
-            normalized = " ".join(raw_ocr_text.split())
+            normalized = _normalize_page_text(raw_ocr_text)
             pnum = int(page_num)
             if normalized and len(normalized) > len(page_map.get(pnum, "")):
                 page_map[pnum] = normalized
@@ -103,14 +160,18 @@ def extract_pages(
     return [(page_num, page_map[page_num]) for page_num in sorted(page_map)]
 
 
-def chunk_text(text: str, chunk_size: int = 450, overlap: int = 60) -> list[str]:
-    """Split text into overlapping chunks, preferring whitespace boundaries."""
+def chunk_text(
+    text: str,
+    chunk_size: int = DEFAULT_CHUNK_SIZE,
+    overlap: int = DEFAULT_CHUNK_OVERLAP,
+) -> list[str]:
+    """Split text into overlapping chunks, preferring paragraph, line, then space boundaries."""
     if chunk_size <= 0:
         raise ValueError("chunk_size must be greater than 0")
     if overlap < 0 or overlap >= chunk_size:
         raise ValueError("overlap must be >= 0 and less than chunk_size")
 
-    cleaned = text.strip()
+    cleaned = _normalize_page_text(text)
     if not cleaned:
         return []
     if len(cleaned) <= chunk_size:
@@ -124,7 +185,11 @@ def chunk_text(text: str, chunk_size: int = 450, overlap: int = 60) -> list[str]
         end = min(start + chunk_size, length)
         if end < length:
             midpoint = start + (chunk_size // 2)
-            split_at = cleaned.rfind(" ", midpoint, end)
+            split_at = cleaned.rfind("\n\n", midpoint, end)
+            if split_at == -1:
+                split_at = cleaned.rfind("\n", midpoint, end)
+            if split_at == -1:
+                split_at = cleaned.rfind(" ", midpoint, end)
             if split_at > start:
                 end = split_at
 
@@ -135,12 +200,19 @@ def chunk_text(text: str, chunk_size: int = 450, overlap: int = 60) -> list[str]
         if end >= length:
             break
 
-        next_start = max(end - overlap, start + min_step)
-        if next_start < length and cleaned[next_start] != " " and cleaned[next_start - 1] != " ":
-            word_break = cleaned.find(" ", next_start, end)
+        next_start = min(end, max(end - overlap, start + min_step))
+        if (
+            next_start < length
+            and cleaned[next_start] not in " \n"
+            and cleaned[next_start - 1] not in " \n"
+        ):
+            nl_break = cleaned.find("\n", next_start, end)
+            sp_break = cleaned.find(" ", next_start, end)
+            candidates = [pos for pos in (nl_break, sp_break) if pos != -1]
+            word_break = min(candidates) if candidates else -1
             if word_break != -1 and word_break + 1 < length:
                 next_start = word_break + 1
-        while next_start < length and cleaned[next_start] == " ":
+        while next_start < length and cleaned[next_start] in " \n":
             next_start += 1
         if next_start <= start:
             next_start = start + 1
@@ -151,8 +223,8 @@ def chunk_text(text: str, chunk_size: int = 450, overlap: int = 60) -> list[str]
 
 def ingest_pdf(
     pdf_path: Path | str,
-    chunk_size: int = 450,
-    overlap: int = 60,
+    chunk_size: int = DEFAULT_CHUNK_SIZE,
+    overlap: int = DEFAULT_CHUNK_OVERLAP,
     enable_ocr: bool = True,
     ocr_fn: OcrCallback | None = None,
     page_range: tuple[int, int] | None = None,
@@ -201,8 +273,8 @@ def list_pdf_files(folder_path: Path | str) -> list[Path]:
 
 def ingest_folder(
     folder_path: Path | str,
-    chunk_size: int = 450,
-    overlap: int = 60,
+    chunk_size: int = DEFAULT_CHUNK_SIZE,
+    overlap: int = DEFAULT_CHUNK_OVERLAP,
     enable_ocr: bool = True,
     ocr_fn: OcrCallback | None = None,
 ) -> list[Chunk]:

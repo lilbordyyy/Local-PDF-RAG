@@ -109,3 +109,34 @@ def test_tokenize_keeps_compound_formula_variable_a() -> None:
     assert "a" in compound
     assert "v_a" in compound
     assert "f-a" in compound
+
+
+def test_reranker_reorders_candidates_and_can_be_disabled(tmp_path: Path) -> None:
+    class FakeReranker:
+        def __init__(self) -> None:
+            self.calls = 0
+
+        def score(self, query: str, texts: list[str]) -> list[float]:
+            self.calls += 1
+            return [10.0 if "WPH1301" in text else 1.0 for text in texts]
+
+    pdf = make_pdf(
+        tmp_path / "exam.pdf",
+        [
+            "General exam rules and reporting instructions.",
+            "Physics WPH1301 exam date 17/10/2025 at 14:00.",
+        ],
+    )
+    store = VectorStore(data_dir=tmp_path / "store", embedder=FakeEmbedder())
+    store.add_pdf(pdf)
+    reranker = FakeReranker()
+    retriever = HybridRetriever(store, reranker=reranker)
+
+    ranked = retriever.retrieve("when is my exam?", top_k=2, mode="hybrid", use_reranker=True)
+    assert reranker.calls == 1
+    assert "WPH1301" in ranked[0].chunk.text
+    assert ranked[0].score == 10.0
+
+    bypassed = retriever.retrieve("when is my exam?", top_k=2, mode="hybrid", use_reranker=False)
+    assert reranker.calls == 1
+    assert len(bypassed) == 2
