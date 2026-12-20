@@ -4,7 +4,7 @@ A local, offline PDF question-answering tool with exact `[filename, p. X]` page 
 
 ## Status
 
-Version `1.1.0`: PDF extraction with per-page OCR auto-fallback (`RapidOCR` + `PyPDFium2` for scanned PDFs), CPU embeddings (`all-MiniLM-L6-v2`), persistent FAISS index, hybrid BM25Plus + FAISS retrieval (Reciprocal Rank Fusion), 3-tier hardware presets, Windows setup script, Streamlit web UI, CLI, and offline tests.
+Version `1.2.0`: PDF extraction with 2-column-aware per-page OCR auto-fallback (`RapidOCR` + `PyPDFium2` for scanned PDFs), CPU embeddings (`all-MiniLM-L6-v2`), persistent FAISS index, hybrid `BM25Plus` + FAISS retrieval (Reciprocal Rank Fusion), 3-tier hardware presets, Windows `install.ps1` / `run.ps1` / `uninstall.ps1` scripts, Streamlit web UI with text-only diagram guardrails, CLI, and offline tests.
 
 ## Architecture
 
@@ -35,12 +35,12 @@ PDF files --> pypdf (page text) --[empty page]--> RapidOCR + PyPDFium2
 
 ```powershell
 powershell -ExecutionPolicy Bypass -File .\install.ps1
-uv run streamlit run app.py
+powershell -ExecutionPolicy Bypass -File .\run.ps1
 ```
 
-`install.ps1` checks for `uv` and `Ollama` (offers to install missing tools via `winget`, or pass `-AutoInstall`), runs `uv sync --frozen`, asks for your PC tier (`1` Minimum / `2` Recommended / `3` Best), pulls the matching model, and saves `config/hardware_profile.json`.
+`install.ps1` checks for `uv` and `Ollama` (offers to install missing tools via `winget`, refreshes the session `PATH`, or pass `-AutoInstall`), runs `uv sync --frozen`, asks for your PC tier (`1` Minimum / `2` Recommended / `3` Best), pulls the matching model, and saves `config/hardware_profile.json`. `run.ps1` checks Ollama (starts it in the background if stopped) and launches Streamlit.
 
-The first time you index a PDF, `all-MiniLM-L6-v2` (~90 MB) is downloaded once from Hugging Face and cached locally. After that, indexing and search run offline.
+The first time you index a PDF, `all-MiniLM-L6-v2` (~90 MB) is downloaded once from Hugging Face and cached locally. After that, indexing and search run offline. Scanned pages use local OCR with 2-column layout sorting; visual graphs and diagrams are not read directly by this text-only tool.
 
 ## Quick Start (Linux / macOS)
 

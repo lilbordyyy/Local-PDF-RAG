@@ -218,3 +218,13 @@ def test_not_found_with_trailing_citation_is_handled_cleanly() -> None:
     assert result.answer == NOT_FOUND_MESSAGE
     assert result.citations == []
     assert result.unverified_citations == ()
+
+
+def test_system_prompt_includes_visual_diagram_guardrail() -> None:
+    from local_pdf_rag.llm import SYSTEM_PROMPT
+
+    lowered = SYSTEM_PROMPT.lower()
+    assert "figure" in lowered
+    assert "diagram" in lowered
+    assert "graph" in lowered
+    assert "only reads extracted text" in lowered

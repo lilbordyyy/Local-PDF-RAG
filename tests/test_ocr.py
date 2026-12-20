@@ -84,6 +84,35 @@ def test_ocr_pdf_pages_renders_and_calls_engine_mocked(tmp_path: Path) -> None:
     assert progress == [(1, 2, 1), (2, 2, 2)]
 
 
+def _rect_box(x1: float, y1: float, x2: float, y2: float) -> list[list[float]]:
+    return [[x1, y1], [x2, y1], [x2, y2], [x1, y2]]
+
+
+def test_extract_text_two_column_with_header_and_spacing() -> None:
+    sample = [
+        # Interleaved right-column boxes before left-column boxes, plus a full-width header.
+        (_rect_box(55, 100, 95, 118), "Left", 0.99),
+        (_rect_box(100, 100, 180, 118), "one.", 0.99),
+        (_rect_box(560, 100, 680, 118), "Right one.", 0.99),
+        (_rect_box(50, 20, 900, 50), "Chapter 10 Header", 0.99),
+        (_rect_box(560, 140, 680, 158), "Right two.", 0.99),
+        (_rect_box(55, 140, 180, 158), "Left two.", 0.99),
+    ]
+    result = extract_text_from_result(sample, page_width=1000.0)
+    assert result == "Chapter 10 Header Left one. Left two. Right one. Right two."
+
+
+def test_extract_text_single_column_reads_top_to_bottom() -> None:
+    sample = [
+        (_rect_box(100, 200, 700, 220), "Third line.", 0.99),
+        (_rect_box(100, 80, 300, 100), "First", 0.99),
+        (_rect_box(310, 80, 500, 100), "line.", 0.99),
+        (_rect_box(100, 140, 700, 160), "Second line.", 0.99),
+    ]
+    result = extract_text_from_result(sample, page_width=800.0)
+    assert result == "First line. Second line. Third line."
+
+
 def test_parse_page_range_validation() -> None:
     assert parse_page_range("") is None
     assert parse_page_range("7") == (7, 7)

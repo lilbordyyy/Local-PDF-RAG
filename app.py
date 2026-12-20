@@ -187,7 +187,10 @@ def main() -> None:
 
     # Minimal main view
     st.title("local-pdf-rag")
-    st.caption("Ask questions about your PDFs and get answers with page numbers.")
+    st.caption(
+        "Ask questions about your PDFs and get answers with page numbers. "
+        "Text-only: cannot read graphs or diagrams visually."
+    )
 
     # Only surface Ollama errors if something actually needs attention
     if not status.running:
