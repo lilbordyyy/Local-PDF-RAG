@@ -17,7 +17,13 @@ from typing import Protocol
 import faiss
 import numpy as np
 
-from local_pdf_rag.ingest import Chunk, ProgressCallback, ingest_pdf
+from local_pdf_rag.ingest import (
+    DEFAULT_CHUNK_OVERLAP,
+    DEFAULT_CHUNK_SIZE,
+    Chunk,
+    ProgressCallback,
+    ingest_pdf,
+)
 
 SAFE_ID_PATTERN = re.compile(r"^[A-Za-z0-9._-]+$")
 
@@ -86,7 +92,7 @@ def _file_sig(path: Path) -> tuple[int, int] | None:
 class SentenceTransformerEmbedder:
     """Lazy SentenceTransformer embedder pinned to CPU by default."""
 
-    def __init__(self, model_name: str = "all-MiniLM-L6-v2", device: str = "cpu") -> None:
+    def __init__(self, model_name: str = "BAAI/bge-small-en-v1.5", device: str = "cpu") -> None:
         self.model_name = model_name
         self.device = device
         self._model = None
@@ -355,8 +361,8 @@ class VectorStore:
     def add_pdf(
         self,
         pdf_path: Path | str,
-        chunk_size: int = 450,
-        overlap: int = 60,
+        chunk_size: int = DEFAULT_CHUNK_SIZE,
+        overlap: int = DEFAULT_CHUNK_OVERLAP,
         enable_ocr: bool = True,
         page_range: tuple[int, int] | None = None,
         ocr_scale: float = 1.5,

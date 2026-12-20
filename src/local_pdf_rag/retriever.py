@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import math
 import re
-from typing import Literal
+from typing import Literal, Protocol
 
 from rank_bm25 import BM25Okapi
 
@@ -55,14 +55,56 @@ def tokenize(text: str, remove_stopwords: bool = False) -> list[str]:
     return tokens
 
 
+class Reranker(Protocol):
+    """Protocol for query-document cross-encoder rerankers."""
+
+    def score(self, query: str, texts: list[str]) -> list[float]:
+        """Return a relevance score for each (query, text) pair."""
+        ...
+
+
+class CrossEncoderReranker:
+    """Lazy CPU cross-encoder reranker backed by sentence-transformers."""
+
+    def __init__(
+        self,
+        model_name: str = "cross-encoder/ms-marco-MiniLM-L-6-v2",
+        device: str = "cpu",
+    ) -> None:
+        self.model_name = model_name
+        self.device = device
+        self._model = None
+
+    def _get_model(self):
+        if self._model is None:
+            from sentence_transformers import CrossEncoder
+
+            self._model = CrossEncoder(self.model_name, device=self.device)
+        return self._model
+
+    def score(self, query: str, texts: list[str]) -> list[float]:
+        if not texts:
+            return []
+        model = self._get_model()
+        pairs = [(query, text) for text in texts]
+        raw = model.predict(pairs, show_progress_bar=False)
+        return [float(val) for val in raw]
+
+
 class HybridRetriever:
     """Combines FAISS semantic search with Lucene BM25 keyword search via RRF."""
 
-    def __init__(self, store: VectorStore, rrf_k: int = 60) -> None:
+    def __init__(
+        self,
+        store: VectorStore,
+        rrf_k: int = 60,
+        reranker: Reranker | None = None,
+    ) -> None:
         if rrf_k <= 0:
             raise ValueError("rrf_k must be greater than 0")
         self.store = store
         self.rrf_k = rrf_k
+        self.reranker = reranker
         self._cached_revision: int = -1
         self._bm25: _LuceneBM25 | None = None
         self._bm25_chunks: tuple[Chunk, ...] = ()
@@ -111,12 +153,20 @@ class HybridRetriever:
         top_k: int = 5,
         mode: RetrievalMode = "hybrid",
         sources: list[str] | None = None,
+        use_reranker: bool = True,
     ) -> list[SearchResult]:
-        """Retrieve top-k chunks using either semantic-only or hybrid RRF."""
+        """Retrieve top-k chunks using semantic or hybrid RRF, with optional reranking."""
         if top_k <= 0 or not query.strip():
             return []
+        candidate_k = max(top_k * 4, 20)
+        will_rerank = self.reranker is not None and use_reranker
         if mode == "semantic":
-            return self.store.search(query, top_k=top_k, sources=sources)
+            candidates = self.store.search(
+                query,
+                top_k=candidate_k if will_rerank else top_k,
+                sources=sources,
+            )
+            return self._apply_reranker(query, candidates, top_k=top_k, enabled=will_rerank)
         if mode != "hybrid":
             raise ValueError(f"Unsupported retrieval mode: {mode}")
 
@@ -127,7 +177,6 @@ class HybridRetriever:
         else:
             allowed_sources = None
 
-        candidate_k = max(top_k * 4, 20)
         semantic_results = self.store.search(query, top_k=candidate_k, sources=sources)
         bm25_chunks = self._bm25_rank(query, allowed_sources=allowed_sources, limit=candidate_k)
 
@@ -151,7 +200,31 @@ class HybridRetriever:
             rrf_scores,
             key=lambda cid: (-rrf_scores[cid], cid),
         )
-        return [
+        pool_limit = candidate_k if will_rerank else top_k
+        candidates = [
             SearchResult(chunk=chunk_by_id[cid], score=rrf_scores[cid])
-            for cid in ranked_ids[:top_k]
+            for cid in ranked_ids[:pool_limit]
+        ]
+        return self._apply_reranker(query, candidates, top_k=top_k, enabled=will_rerank)
+
+    def _apply_reranker(
+        self,
+        query: str,
+        candidates: list[SearchResult],
+        top_k: int,
+        enabled: bool,
+    ) -> list[SearchResult]:
+        if not enabled or self.reranker is None or len(candidates) <= 1:
+            return candidates[:top_k]
+        scores = self.reranker.score(query, [item.chunk.text for item in candidates])
+        if len(scores) != len(candidates):
+            raise ValueError("Reranker returned a different number of scores than candidates")
+        scored = [
+            (float(r_score), item.score, item.chunk.chunk_id, item.chunk)
+            for item, r_score in zip(candidates, scores, strict=False)
+        ]
+        scored.sort(key=lambda row: (-row[0], -row[1], row[2]))
+        return [
+            SearchResult(chunk=row[3], score=row[0])
+            for row in scored[:top_k]
         ]

@@ -23,7 +23,7 @@ from local_pdf_rag.llm import (
     OllamaStatus,
     is_visual_limitation_response,
 )
-from local_pdf_rag.retriever import HybridRetriever, RetrievalMode
+from local_pdf_rag.retriever import CrossEncoderReranker, HybridRetriever, RetrievalMode
 from local_pdf_rag.store import SentenceTransformerEmbedder, VectorStore
 
 TIER_ORDER = ("minimum", "recommended", "best")
@@ -46,9 +46,15 @@ def _get_store() -> VectorStore:
     return store
 
 
+@st.cache_resource(show_spinner=False)
+def _get_reranker() -> CrossEncoderReranker:
+    """Share a single CPU cross-encoder reranker instance across browser tabs."""
+    return CrossEncoderReranker()
+
+
 def _get_retriever(store: VectorStore) -> HybridRetriever:
     if "retriever" not in st.session_state:
-        st.session_state["retriever"] = HybridRetriever(store)
+        st.session_state["retriever"] = HybridRetriever(store, reranker=_get_reranker())
     return st.session_state["retriever"]
 
 
@@ -202,6 +208,11 @@ def main() -> None:
             retrieval_mode: RetrievalMode = (
                 "hybrid" if mode_label.startswith("Balanced") else "semantic"
             )
+            use_reranker = st.checkbox(
+                "Smart reranking",
+                value=True,
+                help="Uses a local CPU cross-encoder to reorder top matches before answering.",
+            )
 
     # Minimal main view
     st.title("local-pdf-rag")
@@ -314,6 +325,7 @@ def main() -> None:
                     top_k=top_k,
                     mode=retrieval_mode,
                     sources=selected_sources,
+                    use_reranker=use_reranker,
                 )
                 try:
                     answer_result = client.answer(

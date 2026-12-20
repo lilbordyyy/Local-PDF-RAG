@@ -269,3 +269,12 @@ def test_extract_citations_handles_bracketed_filenames_and_ranges() -> None:
     cites = extract_citations(text)
     assert "[2025] Notes.pdf, p. 2" in cites
     assert "Physics_Ch4.pdf, p. 5" in cites
+
+
+def test_system_prompt_connects_variants_and_tables() -> None:
+    from local_pdf_rag.llm import SYSTEM_PROMPT
+
+    lowered = SYSTEM_PROMPT.lower()
+    assert "markdown tables" in lowered
+    assert "variants" in lowered
+    assert "partial or closely related" in lowered

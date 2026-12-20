@@ -7,8 +7,8 @@ from collections.abc import Sequence
 from pathlib import Path
 
 from local_pdf_rag.config import DEFAULT_DATA_DIR
-from local_pdf_rag.ingest import list_pdf_files
-from local_pdf_rag.retriever import HybridRetriever
+from local_pdf_rag.ingest import DEFAULT_CHUNK_OVERLAP, DEFAULT_CHUNK_SIZE, list_pdf_files
+from local_pdf_rag.retriever import CrossEncoderReranker, HybridRetriever
 from local_pdf_rag.store import VectorStore
 
 
@@ -27,8 +27,18 @@ def _build_parser() -> argparse.ArgumentParser:
         default=default_data,
         help=f"Storage directory (default: {default_data}).",
     )
-    index_parser.add_argument("--chunk-size", type=int, default=450, help="Characters per chunk.")
-    index_parser.add_argument("--overlap", type=int, default=60, help="Overlap between chunks.")
+    index_parser.add_argument(
+        "--chunk-size",
+        type=int,
+        default=DEFAULT_CHUNK_SIZE,
+        help="Characters per chunk.",
+    )
+    index_parser.add_argument(
+        "--overlap",
+        type=int,
+        default=DEFAULT_CHUNK_OVERLAP,
+        help="Overlap between chunks.",
+    )
     index_parser.add_argument(
         "--no-ocr",
         action="store_true",
@@ -54,6 +64,11 @@ def _build_parser() -> argparse.ArgumentParser:
         action="append",
         dest="sources",
         help="Restrict results to this PDF filename (repeatable).",
+    )
+    query_parser.add_argument(
+        "--rerank",
+        action="store_true",
+        help="Rerank candidate chunks using the local CPU cross-encoder.",
     )
 
     list_parser = subparsers.add_parser("list", help="List indexed PDFs in the library.")
@@ -123,12 +138,14 @@ def main(argv: Sequence[str] | None = None) -> int:
         return 1 if failed == len(pdf_files) else 0
 
     if args.command == "query":
-        retriever = HybridRetriever(store)
+        reranker = CrossEncoderReranker() if args.rerank else None
+        retriever = HybridRetriever(store, reranker=reranker)
         results = retriever.retrieve(
             args.question,
             top_k=args.top_k,
             mode=args.mode,
             sources=args.sources,
+            use_reranker=bool(args.rerank),
         )
         if not results:
             print("No matching chunks found.")

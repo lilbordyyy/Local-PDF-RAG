@@ -20,10 +20,11 @@ def test_extract_pages_skips_empty_and_normalizes_whitespace(tmp_path: Path) -> 
         ],
     )
     pages = extract_pages(pdf_path, enable_ocr=False)
-    assert pages == [
-        (1, "Newton first law states inertia."),
-        (3, "Kinetic energy equals half mass times velocity squared."),
-    ]
+    assert [p for p, _ in pages] == [1, 3]
+    assert "Newton first law" in pages[0][1]
+    assert "states inertia." in pages[0][1]
+    assert "\n" in pages[0][1]
+    assert "Kinetic energy equals half mass times velocity squared." in pages[1][1]
 
 
 def test_chunk_text_respects_size_and_overlap() -> None:
@@ -81,3 +82,36 @@ def test_corrupt_pdf_raises_value_error(tmp_path: Path) -> None:
     bad_pdf.write_bytes(b"not a real pdf file at all")
     with pytest.raises(ValueError):
         extract_pages(bad_pdf, enable_ocr=False)
+
+
+def test_normalize_page_text_preserves_markdown_tables_and_paragraphs() -> None:
+    from local_pdf_rag.ingest import _normalize_page_text
+
+    raw = (
+        "Heading   One\r\n\r\n\r\n"
+        "| Subject | Date |\r\n"
+        "| --- | --- |\r\n"
+        "| Physics   WPH1301 | 17/10/2025 |\r\n"
+    )
+    cleaned = _normalize_page_text(raw)
+    assert cleaned == (
+        "Heading One\n\n"
+        "| Subject | Date |\n"
+        "| --- | --- |\n"
+        "| Physics WPH1301 | 17/10/2025 |"
+    )
+
+
+def test_chunk_text_prefers_paragraph_and_line_breaks() -> None:
+    text = (
+        "Paragraph one has several words explaining the first law.\n\n"
+        "| ColA | ColB |\n"
+        "| --- | --- |\n"
+        "| Row1 | Val1 |\n"
+        "| Row2 | Val2 |\n"
+        "| Row3 | Val3 |"
+    )
+    chunks = chunk_text(text, chunk_size=85, overlap=10)
+    assert len(chunks) >= 2
+    assert chunks[0] == "Paragraph one has several words explaining the first law."
+    assert "| ColA | ColB |" in chunks[1]
