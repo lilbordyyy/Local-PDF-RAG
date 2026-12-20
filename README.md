@@ -6,7 +6,7 @@ A local, offline PDF question-answering tool with exact `[filename, p. X]` page 
 
 ## Status
 
-Version `1.2.2`: PDF extraction with 2-column-aware per-page OCR auto-fallback (`RapidOCR` + `PyPDFium2` for scanned PDFs), CPU embeddings (`all-MiniLM-L6-v2`), persistent FAISS index with lockfile and page-range merging, hybrid Lucene BM25 + FAISS retrieval (Reciprocal Rank Fusion), 3-tier hardware presets, Windows `install.ps1` / `run.ps1` / `uninstall.ps1` scripts, Streamlit web UI with text-only diagram guardrails, CLI, and offline tests.
+Version `1.2.2` is ready to use on Windows, Linux, and macOS. It reads text and scanned 2-column PDFs locally, combines Lucene BM25 with FAISS on CPU, and answers questions through Ollama with `[filename, p. X]` citations.
 
 ## Architecture
 
@@ -80,6 +80,15 @@ Search indexed PDFs (`--mode hybrid` is default; pass `--mode semantic` for vect
 ```powershell
 uv run local-pdf-rag query "What does J = F * delta t = delta p represent?" --top-k 5
 uv run local-pdf-rag query "Ohms law" --mode semantic --source Physics_Ch4.pdf
+```
+
+Sample output:
+
+```text
+1. [physics_mechanics.pdf, p. 3] (score: 0.0326)
+   object equals its change in kinetic energy: W_net = delta KE. Average power is the rate of doing work, P = W / t, measured in watts (W).
+2. [physics_mechanics.pdf, p. 4] (score: 0.0322)
+   Chapter 4: Linear Momentum and Collisions Linear momentum is defined as the product of an objects mass and velocity: p = m * v. Its SI unit is kg m/s. Impulse equals the change in momentum produced by a net force acti...
 ```
 
 Delete a PDF from the library:
