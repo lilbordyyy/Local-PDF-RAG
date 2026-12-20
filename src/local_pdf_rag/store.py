@@ -93,8 +93,19 @@ class VectorStore:
         self._manifest: dict[str, str] = {}
         self._index: faiss.IndexFlatIP | None = None
         self._chunks: list[Chunk] = []
+        self._revision: int = 0
 
         self._load()
+
+    @property
+    def chunks(self) -> tuple[Chunk, ...]:
+        """Read-only view of all indexed chunks."""
+        return tuple(self._chunks)
+
+    @property
+    def revision(self) -> int:
+        """Monotonic counter bumped whenever the index changes."""
+        return self._revision
 
     def _load(self) -> None:
         """Load persisted manifest, chunks metadata, and FAISS index if present."""
@@ -154,6 +165,7 @@ class VectorStore:
         if not embedding_blocks:
             self._index = None
             self._chunks = []
+            self._revision += 1
             if self.faiss_index_path.exists():
                 self.faiss_index_path.unlink()
             self.chunks_path.write_text("[]", encoding="utf-8")
@@ -165,6 +177,7 @@ class VectorStore:
 
         self._index = index
         self._chunks = all_chunks
+        self._revision += 1
 
         faiss.write_index(index, str(self.faiss_index_path))
         self.chunks_path.write_text(

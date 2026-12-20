@@ -1,0 +1,88 @@
+"""Offline unit tests for hybrid BM25 + FAISS retrieval (RRF)."""
+
+from __future__ import annotations
+
+from pathlib import Path
+
+import pytest
+from conftest import FakeEmbedder, make_pdf
+
+from local_pdf_rag.retriever import HybridRetriever, tokenize
+from local_pdf_rag.store import VectorStore
+
+
+def test_tokenize_preserves_formulas_and_subparts() -> None:
+    tokens = tokenize("Use W_net = delta KE and v^2 = u^2 + 2*a*s with n-1.")
+    assert "w_net" in tokens
+    assert "net" in tokens
+    assert "v^2" in tokens
+    assert "n-1" in tokens
+
+
+def test_hybrid_retriever_validation() -> None:
+    store = VectorStore(data_dir=Path("."), embedder=FakeEmbedder())
+    with pytest.raises(ValueError):
+        HybridRetriever(store, rrf_k=0)
+
+    retriever = HybridRetriever(store)
+    with pytest.raises(ValueError):
+        retriever.retrieve("force", mode="invalid")  # type: ignore[arg-type]
+
+
+def test_semantic_mode_matches_store_search(tmp_path: Path) -> None:
+    pdf = make_pdf(
+        tmp_path / "physics.pdf",
+        ["Force equals mass times acceleration.", "Momentum is mass times velocity."],
+    )
+    store = VectorStore(data_dir=tmp_path / "store", embedder=FakeEmbedder())
+    store.add_pdf(pdf)
+    retriever = HybridRetriever(store)
+
+    direct = store.search("momentum velocity", top_k=2)
+    via_retriever = retriever.retrieve("momentum velocity", top_k=2, mode="semantic")
+    assert via_retriever == direct
+
+
+def test_hybrid_mode_boosts_exact_formula_and_filters_sources(tmp_path: Path) -> None:
+    physics = make_pdf(
+        tmp_path / "physics.pdf",
+        [
+            "General overview of forces and motion in mechanics.",
+            "The work-energy theorem is written as W_net = delta KE.",
+        ],
+    )
+    stats = make_pdf(
+        tmp_path / "stats.pdf",
+        ["Variance divides squared deviations by n-1 using Bessels correction."],
+    )
+    store = VectorStore(data_dir=tmp_path / "store", embedder=FakeEmbedder())
+    store.add_pdf(physics)
+    store.add_pdf(stats)
+    retriever = HybridRetriever(store)
+
+    results = retriever.retrieve("W_net", top_k=3, mode="hybrid")
+    assert results
+    assert results[0].chunk.source == "physics.pdf"
+    assert results[0].chunk.page == 2
+
+    only_stats = retriever.retrieve("n-1 Bessels", top_k=3, mode="hybrid", sources=["stats.pdf"])
+    assert len(only_stats) == 1
+    assert only_stats[0].chunk.source == "stats.pdf"
+
+
+def test_bm25_cache_invalidates_on_add_and_delete(tmp_path: Path) -> None:
+    first = make_pdf(tmp_path / "first.pdf", ["Alpha waves occur in calm states."])
+    second = make_pdf(tmp_path / "second.pdf", ["Zeta constant equals forty two."])
+
+    store = VectorStore(data_dir=tmp_path / "store", embedder=FakeEmbedder())
+    retriever = HybridRetriever(store)
+
+    store.add_pdf(first)
+    assert retriever.retrieve("Zeta", top_k=2, mode="hybrid")[0].chunk.source == "first.pdf"
+
+    store.add_pdf(second)
+    assert retriever.retrieve("Zeta", top_k=2, mode="hybrid")[0].chunk.source == "second.pdf"
+
+    store.delete_pdf("second.pdf")
+    remaining = retriever.retrieve("Zeta", top_k=2, mode="hybrid")
+    assert all(item.chunk.source != "second.pdf" for item in remaining)

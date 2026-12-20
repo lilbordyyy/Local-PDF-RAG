@@ -110,5 +110,33 @@
     "expected_answer": "The observed result is unlikely under the null hypothesis, so you reject the null hypothesis.",
     "source": "intro_statistics.pdf",
     "page": 4
+  },
+  {
+    "id": "phy-9",
+    "question": "Which formula expresses the work-energy theorem in terms of W_net and delta KE?",
+    "expected_answer": "W_net = delta KE.",
+    "source": "physics_mechanics.pdf",
+    "page": 3
+  },
+  {
+    "id": "phy-10",
+    "question": "What does J = F * delta t = delta p represent?",
+    "expected_answer": "Impulse equals the change in momentum produced by a net force over a time interval.",
+    "source": "physics_mechanics.pdf",
+    "page": 4
+  },
+  {
+    "id": "stat-9",
+    "question": "What formula uses Q3 - Q1?",
+    "expected_answer": "IQR = Q3 - Q1 (the interquartile range).",
+    "source": "intro_statistics.pdf",
+    "page": 1
+  },
+  {
+    "id": "stat-10",
+    "question": "In hypothesis testing, what do H0 and H1 represent?",
+    "expected_answer": "H0 is the null hypothesis (no effect or difference) and H1 is the alternative hypothesis (claim under investigation).",
+    "source": "intro_statistics.pdf",
+    "page": 4
   }
 ]
