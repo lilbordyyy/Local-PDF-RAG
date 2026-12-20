@@ -1,0 +1,29 @@
+{
+  "minimum": {
+    "id": "minimum",
+    "label": "Minimum (2 GB VRAM / 8 GB RAM CPU)",
+    "target_hardware": "2 GB VRAM GPU or 8 GB RAM (CPU-only)",
+    "model": "qwen2.5:1.5b",
+    "approx_memory": "~1.1 GB",
+    "num_ctx": 2048,
+    "top_k": 3
+  },
+  "recommended": {
+    "id": "recommended",
+    "label": "Recommended (4 GB VRAM GPU)",
+    "target_hardware": "4 GB VRAM GPU",
+    "model": "qwen2.5:3b",
+    "approx_memory": "~2.1 GB",
+    "num_ctx": 3072,
+    "top_k": 4
+  },
+  "best": {
+    "id": "best",
+    "label": "Best (8 GB+ VRAM GPU)",
+    "target_hardware": "8 GB+ VRAM GPU",
+    "model": "qwen2.5:7b",
+    "approx_memory": "~4.7 GB",
+    "num_ctx": 4096,
+    "top_k": 5
+  }
+}

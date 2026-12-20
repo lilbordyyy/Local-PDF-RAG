@@ -1,0 +1,83 @@
+"""Hardware tier presets and active profile persistence."""
+
+from __future__ import annotations
+
+import json
+from dataclasses import asdict, dataclass
+from pathlib import Path
+
+PROJECT_ROOT = Path(__file__).resolve().parents[2]
+DEFAULT_PROFILES_PATH = PROJECT_ROOT / "config" / "profiles.json"
+DEFAULT_ACTIVE_PROFILE_PATH = PROJECT_ROOT / "config" / "hardware_profile.json"
+DEFAULT_TIER = "recommended"
+DEFAULT_OLLAMA_URL = "http://localhost:11434"
+DEFAULT_DATA_DIR = PROJECT_ROOT / "data"
+
+
+@dataclass(frozen=True)
+class HardwareProfile:
+    """Model and retrieval settings for a target hardware tier."""
+
+    id: str
+    label: str
+    target_hardware: str
+    model: str
+    approx_memory: str
+    num_ctx: int
+    top_k: int
+
+
+def load_profiles(profiles_path: Path | str = DEFAULT_PROFILES_PATH) -> dict[str, HardwareProfile]:
+    """Load built-in hardware tier presets from JSON."""
+    path = Path(profiles_path)
+    raw = json.loads(path.read_text(encoding="utf-8"))
+    profiles: dict[str, HardwareProfile] = {}
+    for key, item in raw.items():
+        profiles[key] = HardwareProfile(
+            id=str(item.get("id", key)),
+            label=str(item["label"]),
+            target_hardware=str(item["target_hardware"]),
+            model=str(item["model"]),
+            approx_memory=str(item["approx_memory"]),
+            num_ctx=int(item["num_ctx"]),
+            top_k=int(item["top_k"]),
+        )
+    return profiles
+
+
+def load_active_profile(
+    profile_path: Path | str = DEFAULT_ACTIVE_PROFILE_PATH,
+    profiles_path: Path | str = DEFAULT_PROFILES_PATH,
+) -> HardwareProfile:
+    """Load the saved hardware profile, falling back to the recommended tier."""
+    profiles = load_profiles(profiles_path)
+    path = Path(profile_path)
+    if path.exists():
+        raw = json.loads(path.read_text(encoding="utf-8"))
+        tier_id = str(raw.get("tier") or raw.get("id") or DEFAULT_TIER)
+        if tier_id in profiles:
+            return profiles[tier_id]
+        return HardwareProfile(
+            id=tier_id,
+            label=str(raw.get("label", tier_id)),
+            target_hardware=str(raw.get("target_hardware", "Custom")),
+            model=str(raw["model"]),
+            approx_memory=str(raw.get("approx_memory", "Unknown")),
+            num_ctx=int(raw.get("num_ctx", 3072)),
+            top_k=int(raw.get("top_k", 4)),
+        )
+    if DEFAULT_TIER in profiles:
+        return profiles[DEFAULT_TIER]
+    return next(iter(profiles.values()))
+
+
+def save_active_profile(
+    profile: HardwareProfile,
+    profile_path: Path | str = DEFAULT_ACTIVE_PROFILE_PATH,
+) -> Path:
+    """Save the selected hardware profile to disk."""
+    path = Path(profile_path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    payload = {"tier": profile.id, **asdict(profile)}
+    path.write_text(json.dumps(payload, indent=2) + "\n", encoding="utf-8")
+    return path
