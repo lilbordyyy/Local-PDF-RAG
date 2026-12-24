@@ -62,3 +62,26 @@ def test_cli_query_with_rerank_flag(tmp_path: Path, capsys) -> None:
             == 0
         )
         assert "[notes.pdf, p. 1]" in capsys.readouterr().out
+
+
+@patch("local_pdf_rag.store.SentenceTransformerEmbedder", FakeEmbedder)
+def test_cli_empty_library(tmp_path: Path, capsys) -> None:
+    data_dir = str(tmp_path / "store")
+
+    assert cli.main(["list", "--data-dir", data_dir]) == 0
+    assert capsys.readouterr().out.strip() == "Library is empty."
+
+    assert cli.main(["query", "momentum", "--data-dir", data_dir]) == 0
+    assert capsys.readouterr().out.strip() == "No matching chunks found."
+
+
+@patch("local_pdf_rag.store.SentenceTransformerEmbedder", FakeEmbedder)
+def test_cli_missing_pdf(tmp_path: Path, capsys) -> None:
+    data_dir = str(tmp_path / "store")
+    missing = tmp_path / "missing.pdf"
+
+    assert cli.main(["index", str(missing), "--data-dir", data_dir]) == 1
+    assert capsys.readouterr().out.strip() == f"Error: path not found: {missing}"
+
+    assert cli.main(["delete", missing.name, "--data-dir", data_dir]) == 1
+    assert capsys.readouterr().out.strip() == f"PDF not found in library: {missing.name}"
