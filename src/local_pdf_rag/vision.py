@@ -51,13 +51,37 @@ def should_use_vision(
     if _VISUAL_KEYWORDS_PATTERN.search(question):
         return True
 
-    for item in results:
+    # Inspect only the top 2 chunks (matching max_pages=2) so low-ranked tables
+    # do not trigger expensive Vision calls on plain-text questions.
+    for item in results[:2]:
         text = item.chunk.text
         if _MD_TABLE_PATTERN.search(text):
             return True
         if _MERGED_OCR_PATTERN.search(_URL_PATTERN.sub(" ", text)):
             return True
     return False
+
+
+def _render_doc_page_png_bytes(
+    doc: pymupdf.Document,
+    page_num: int,
+    dpi: int = 130,
+    max_dim: int = 1280,
+) -> bytes:
+    """Render a 1-indexed page from an open PyMuPDF document to bounded PNG bytes."""
+    if page_num < 1:
+        raise ValueError(f"Page number must be >= 1, got {page_num}")
+    if dpi <= 0 or max_dim <= 0:
+        raise ValueError("dpi and max_dim must be positive")
+    if page_num > len(doc):
+        raise IndexError(f"Page {page_num} out of range ({len(doc)} pages)")
+    page = doc[page_num - 1]
+    base_scale = dpi / 72.0
+    longest = max(page.rect.width, page.rect.height, 1.0)
+    scale = min(base_scale, max_dim / longest)
+    matrix = pymupdf.Matrix(scale, scale)
+    pixmap = page.get_pixmap(matrix=matrix, alpha=False)
+    return pixmap.tobytes("png")
 
 
 def render_page_png_bytes(
@@ -74,15 +98,7 @@ def render_page_png_bytes(
 
     doc = pymupdf.open(str(pdf_path))
     try:
-        if page_num > len(doc):
-            raise IndexError(f"Page {page_num} out of range for {pdf_path.name} ({len(doc)} pages)")
-        page = doc[page_num - 1]
-        base_scale = dpi / 72.0
-        longest = max(page.rect.width, page.rect.height, 1.0)
-        scale = min(base_scale, max_dim / longest)
-        matrix = pymupdf.Matrix(scale, scale)
-        pixmap = page.get_pixmap(matrix=matrix, alpha=False)
-        return pixmap.tobytes("png")
+        return _render_doc_page_png_bytes(doc, page_num, dpi=dpi, max_dim=max_dim)
     finally:
         doc.close()
 
@@ -97,28 +113,43 @@ def collect_page_images(
     """Render up to max_pages unique (source, page) images in retrieval rank order."""
     if max_pages <= 0:
         return []
+    store.reload()
     seen: set[tuple[str, int]] = set()
     images: list[PageImage] = []
-    for item in results:
-        key = (item.chunk.source, item.chunk.page)
-        if key in seen:
-            continue
-        seen.add(key)
-        pdf_path = store.get_pdf_path(item.chunk.source)
-        if pdf_path is None:
-            continue
-        try:
-            png_bytes = render_page_png_bytes(
-                pdf_path,
-                item.chunk.page,
-                dpi=dpi,
-                max_dim=max_dim,
-            )
-        except (OSError, ValueError, IndexError, RuntimeError):
-            continue
-        images.append(
-            PageImage(source=item.chunk.source, page=item.chunk.page, png_bytes=png_bytes)
-        )
-        if len(images) >= max_pages:
-            break
+    open_docs: dict[Path, pymupdf.Document] = {}
+    pdf_paths: dict[str, Path | None] = {}
+    try:
+        for item in results:
+            source = item.chunk.source
+            page_num = item.chunk.page
+            key = (source, page_num)
+            if key in seen:
+                continue
+            seen.add(key)
+
+            if source not in pdf_paths:
+                safe_id = store._manifest.get(source)
+                candidate = store._safe_files_path(safe_id, ".pdf") if safe_id else None
+                pdf_paths[source] = (
+                    candidate if (candidate is not None and candidate.exists()) else None
+                )
+            pdf_path = pdf_paths[source]
+            if pdf_path is None:
+                continue
+
+            try:
+                doc = open_docs.get(pdf_path)
+                if doc is None:
+                    doc = pymupdf.open(str(pdf_path))
+                    open_docs[pdf_path] = doc
+                png_bytes = _render_doc_page_png_bytes(doc, page_num, dpi=dpi, max_dim=max_dim)
+            except (OSError, ValueError, IndexError, RuntimeError):
+                continue
+
+            images.append(PageImage(source=source, page=page_num, png_bytes=png_bytes))
+            if len(images) >= max_pages:
+                break
+    finally:
+        for doc in open_docs.values():
+            doc.close()
     return images

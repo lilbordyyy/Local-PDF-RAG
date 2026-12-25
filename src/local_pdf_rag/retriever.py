@@ -72,9 +72,11 @@ class CrossEncoderReranker:
         self,
         model_name: str = "cross-encoder/ms-marco-MiniLM-L-6-v2",
         device: str = "cpu",
+        max_length: int = 256,
     ) -> None:
         self.model_name = model_name
         self.device = device
+        self.max_length = max_length
         self._model = None
         self._lock = threading.Lock()
 
@@ -84,7 +86,11 @@ class CrossEncoderReranker:
                 if self._model is None:
                     from sentence_transformers import CrossEncoder
 
-                    self._model = CrossEncoder(self.model_name, device=self.device)
+                    self._model = CrossEncoder(
+                        self.model_name,
+                        device=self.device,
+                        max_length=self.max_length,
+                    )
         return self._model
 
     def score(self, query: str, texts: list[str]) -> list[float]:
@@ -92,7 +98,7 @@ class CrossEncoderReranker:
             return []
         model = self._get_model()
         pairs = [(query, text) for text in texts]
-        raw = model.predict(pairs, show_progress_bar=False)
+        raw = model.predict(pairs, batch_size=32, show_progress_bar=False)
         return [float(val) for val in raw]
 
 
@@ -172,10 +178,11 @@ class HybridRetriever:
             return []
         candidate_k = max(top_k * 4, 20)
         will_rerank = self.reranker is not None and use_reranker
+        rerank_k = min(max(top_k * 2, 10), 14)
         if mode == "semantic":
             candidates = self.store.search(
                 query,
-                top_k=candidate_k if will_rerank else top_k,
+                top_k=rerank_k if will_rerank else top_k,
                 sources=sources,
             )
             return self._apply_reranker(query, candidates, top_k=top_k, enabled=will_rerank)
@@ -212,7 +219,7 @@ class HybridRetriever:
             rrf_scores,
             key=lambda cid: (-rrf_scores[cid], cid),
         )
-        pool_limit = candidate_k if will_rerank else top_k
+        pool_limit = rerank_k if will_rerank else top_k
         candidates = [
             SearchResult(chunk=chunk_by_id[cid], score=rrf_scores[cid])
             for cid in ranked_ids[:pool_limit]

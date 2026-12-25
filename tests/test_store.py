@@ -217,3 +217,87 @@ def test_chunk_sort_key_orders_numeric_chunk_indices() -> None:
     assert [c.text for c in ordered] == ["one", "two", "ten"]
 
 
+def test_batch_rebuilds_index_once_and_persists_all_pdfs(tmp_path: Path) -> None:
+    from unittest.mock import patch
+
+    pdf_a = make_pdf(tmp_path / "a.pdf", ["Alpha kinematics formula."])
+    pdf_b = make_pdf(tmp_path / "b.pdf", ["Beta thermodynamics law."])
+    pdf_c = make_pdf(tmp_path / "c.pdf", ["Gamma wave interference."])
+
+    data_dir = tmp_path / "store"
+    embedder = FakeEmbedder()
+    store = VectorStore(data_dir=data_dir, embedder=embedder)
+
+    with (
+        patch.object(store, "_rebuild_index", wraps=store._rebuild_index) as mock_rebuild,
+        store.batch(),
+    ):
+        assert store.add_pdf(pdf_a) == 1
+        assert store.add_pdf(pdf_b) == 1
+        assert store.add_pdf(pdf_c) == 1
+
+    assert mock_rebuild.call_count == 1
+    reloaded = VectorStore(data_dir=data_dir, embedder=embedder)
+    assert [item["source"] for item in reloaded.list_pdfs()] == ["a.pdf", "b.pdf", "c.pdf"]
+
+
+def test_list_pdfs_uses_in_memory_summaries(tmp_path: Path) -> None:
+    from unittest.mock import patch
+
+    pdf_path = make_pdf(tmp_path / "notes.pdf", ["Page one.", "Page two."])
+    store = VectorStore(data_dir=tmp_path / "store", embedder=FakeEmbedder())
+    store.add_pdf(pdf_path)
+
+    with patch.object(Path, "read_text", side_effect=AssertionError("Unexpected disk read")):
+        assert store.list_pdfs() == [{"source": "notes.pdf", "chunks": 2, "pages": 2}]
+
+
+def test_search_all_sources_uses_unfiltered_faiss_fast_path(tmp_path: Path) -> None:
+    from unittest.mock import patch
+
+    pdf_a = make_pdf(tmp_path / "a.pdf", ["One two three."])
+    pdf_b = make_pdf(tmp_path / "b.pdf", ["Four five six."])
+    pdf_c = make_pdf(tmp_path / "c.pdf", ["Seven eight nine."])
+
+    store = VectorStore(data_dir=tmp_path / "store", embedder=FakeEmbedder())
+    with store.batch():
+        store.add_pdf(pdf_a)
+        store.add_pdf(pdf_b)
+        store.add_pdf(pdf_c)
+
+    assert store._index is not None
+    with patch.object(store._index, "search", wraps=store._index.search) as mock_search:
+        store.search("one", top_k=1, sources=["a.pdf", "b.pdf", "c.pdf"])
+
+    assert mock_search.call_args.args[1] == 1
+
+
+def test_corrupt_manifest_raises_instead_of_wiping_library(tmp_path: Path) -> None:
+    data_dir = tmp_path / "store"
+    lib_dir = data_dir / "library"
+    lib_dir.mkdir(parents=True)
+    (lib_dir / "manifest.json").write_text("{not valid json", encoding="utf-8")
+
+    with pytest.raises(RuntimeError, match="Library manifest could not be read"):
+        VectorStore(data_dir=data_dir, embedder=FakeEmbedder())
+
+
+def test_batch_failure_cleans_up_staged_files_and_keeps_manifest(tmp_path: Path) -> None:
+    pdf_a = make_pdf(tmp_path / "a.pdf", ["Alpha kinematics formula."])
+    pdf_b = make_pdf(tmp_path / "b.pdf", ["Beta thermodynamics law."])
+
+    data_dir = tmp_path / "store"
+    store = VectorStore(data_dir=data_dir, embedder=FakeEmbedder())
+    store.add_pdf(pdf_a)
+    before_files = sorted(p.name for p in (data_dir / "library").iterdir())
+
+    with pytest.raises(RuntimeError, match="boom"):
+        with store.batch():
+            store.add_pdf(pdf_b)
+            raise RuntimeError("boom")
+
+    after_files = sorted(p.name for p in (data_dir / "library").iterdir())
+    assert after_files == before_files
+    assert [item["source"] for item in store.list_pdfs()] == ["a.pdf"]
+
+

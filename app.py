@@ -76,11 +76,32 @@ def _ordered_profile_keys(profiles: dict) -> list[str]:
     return keys
 
 
+_WINDOWS_RESERVED_STEMS = frozenset(
+    {
+        "CON", "PRN", "AUX", "NUL",
+        *(f"COM{i}" for i in range(1, 10)),
+        *(f"LPT{i}" for i in range(1, 10)),
+    }
+)
+_MD_IMAGE_PATTERN = re.compile(r"!\[([^\]]*)\]\(([^)]*)\)")
+_MD_EXTERNAL_LINK_PATTERN = re.compile(r"\[([^\]]+)\]\((https?://[^)]+)\)", re.IGNORECASE)
+
+
+def _sanitize_markdown_output(text: str) -> str:
+    """Neutralize Markdown images and external links so LLM output stays offline."""
+    cleaned = _MD_IMAGE_PATTERN.sub(lambda m: f"[image: {m.group(1) or 'omitted'}]", text)
+    return _MD_EXTERNAL_LINK_PATTERN.sub(lambda m: m.group(1), cleaned)
+
+
 def _save_uploaded_pdf(uploaded_file, target_dir: Path) -> Path:
     raw_name = str(uploaded_file.name or "")
     safe_name = re.split(r"[/\\]", raw_name)[-1].strip()
+    safe_name = re.sub(r'[<>:"|?*\x00-\x1f]', "_", safe_name).rstrip(". ")
     if not safe_name or safe_name in {".", ".."}:
         raise ValueError(f"Invalid uploaded filename: {raw_name!r}")
+    stem = Path(safe_name).stem.upper()
+    if stem in _WINDOWS_RESERVED_STEMS:
+        safe_name = f"_{safe_name}"
     base_dir = target_dir.resolve()
     dest = (base_dir / safe_name).resolve()
     if dest.parent != base_dir:
@@ -108,7 +129,7 @@ def _render_flash_messages() -> None:
 
 def _render_assistant_message(entry: dict) -> None:
     if entry.get("found", True):
-        st.markdown(entry["answer"])
+        st.markdown(_sanitize_markdown_output(entry["answer"]))
         citations = entry.get("citations") or []
         if citations:
             st.caption("Pages cited: " + " · ".join(f"`{c}`" for c in citations))
@@ -354,7 +375,7 @@ def main() -> None:
             with st.status("Adding your PDFs...", expanded=True) as index_status:
                 progress_bar = st.progress(0.0)
                 status_text = st.empty()
-                with tempfile.TemporaryDirectory() as tmp_dir:
+                with tempfile.TemporaryDirectory() as tmp_dir, store.batch():
                     tmp_path = Path(tmp_dir)
                     added_files = 0
                     for uploaded in uploaded_files:
@@ -429,7 +450,7 @@ def main() -> None:
             with st.chat_message("user"):
                 st.markdown(clean_q)
             with st.chat_message("assistant"):
-                with st.spinner("Thinking..."):
+                with st.spinner("Searching notes..."):
                     retrieval_query = _expand_followup_query(clean_q, chat_history)
                     results = retriever.retrieve(
                         retrieval_query,
@@ -452,19 +473,32 @@ def main() -> None:
                         page_images = collect_page_images(store, results, max_pages=2)
                     prior_turns = [(t["question"], t["answer"]) for t in chat_history[-3:]]
                     image_labels = [(img.source, img.page) for img in page_images]
-                    try:
-                        answer_result = client.answer(
-                            question=clean_q,
-                            results=results,
-                            model=active_profile.model,
-                            num_ctx=active_profile.num_ctx,
-                            images=[img.to_base64() for img in page_images] or None,
-                            history=prior_turns or None,
-                            image_labels=image_labels or None,
-                        )
-                    except OllamaError as exc:
-                        st.error(str(exc))
-                        return
+
+                stream_placeholder = st.empty()
+                streamed_parts: list[str] = []
+
+                def _on_token(chunk: str) -> None:
+                    streamed_parts.append(chunk)
+                    stream_placeholder.markdown(
+                        _sanitize_markdown_output("".join(streamed_parts)) + "▌"
+                    )
+
+                try:
+                    answer_result = client.answer(
+                        question=clean_q,
+                        results=results,
+                        model=active_profile.model,
+                        num_ctx=active_profile.num_ctx,
+                        images=[img.to_base64() for img in page_images] or None,
+                        history=prior_turns or None,
+                        image_labels=image_labels or None,
+                        on_token=_on_token,
+                    )
+                except OllamaError as exc:
+                    stream_placeholder.empty()
+                    st.error(str(exc))
+                    return
+                stream_placeholder.empty()
 
                 image_by_key = {(img.source, img.page): img.png_bytes for img in page_images}
                 turn_record = {

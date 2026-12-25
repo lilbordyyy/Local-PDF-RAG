@@ -70,16 +70,6 @@ function Remove-SafePath {
             }
         }
         catch {}
-        try {
-            if (Test-Path -LiteralPath $Path -PathType Container) {
-                & cmd.exe /d /c "rmdir /s /q `"$Path`"" 2>$null | Out-Null
-                if (-not (Test-Path -LiteralPath $Path)) {
-                    Write-Host "Removed $Label." -ForegroundColor Green
-                    return
-                }
-            }
-        }
-        catch {}
         Write-Host "Warning: could not remove $Label ($($_.Exception.Message))." -ForegroundColor Yellow
         Write-Host "Close any running app using it and try again."
     }

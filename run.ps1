@@ -9,7 +9,8 @@
 #>
 [CmdletBinding()]
 param(
-    [switch]$KeepOllama
+    [switch]$KeepOllama,
+    [switch]$StopAllOllama
 )
 
 $ErrorActionPreference = 'Stop'
@@ -150,7 +151,7 @@ finally {
             Stop-Process -Id $OllamaProc.Id -Force -ErrorAction SilentlyContinue
         }
     }
-    if (-not $KeepOllama) {
+    if ($StopAllOllama -and -not $KeepOllama) {
         $Remaining = @(Get-Process -Name 'ollama', 'ollama app' -ErrorAction SilentlyContinue)
         foreach ($Proc in $Remaining) {
             try {
@@ -163,6 +164,9 @@ finally {
             catch {}
         }
         Write-Host "Stopped Streamlit and Ollama." -ForegroundColor Cyan
+    }
+    elseif ($null -ne $OllamaProc) {
+        Write-Host "Stopped Streamlit and the Ollama process started by this launcher." -ForegroundColor Cyan
     }
 }
 

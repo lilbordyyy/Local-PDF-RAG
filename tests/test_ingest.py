@@ -129,3 +129,21 @@ def test_chunk_text_repeats_markdown_table_header_on_split() -> None:
     chunks = chunk_text(table, chunk_size=110, overlap=15)
     assert len(chunks) >= 2
     assert all("| Subject | Date |" in chunk for chunk in chunks)
+
+
+def test_extract_pages_skips_pymupdf4llm_for_scanned_pages(tmp_path: Path) -> None:
+    from unittest.mock import patch
+
+    pdf_path = make_pdf(tmp_path / "scanned.pdf", ["   ", ""])
+
+    def fake_ocr(_path: Path, page_numbers: list[int]) -> dict[int, str]:
+        return {p: f"OCR text from page {p} with enough characters." for p in page_numbers}
+
+    with patch("local_pdf_rag.ingest.pymupdf4llm.to_markdown") as mock_md:
+        pages = extract_pages(pdf_path, enable_ocr=True, ocr_fn=fake_ocr)
+
+    mock_md.assert_not_called()
+    assert pages == [
+        (1, "OCR text from page 1 with enough characters."),
+        (2, "OCR text from page 2 with enough characters."),
+    ]

@@ -170,6 +170,7 @@ class SentenceTransformerEmbedder:
         model = self._get_model()
         raw = model.encode(
             texts,
+            batch_size=64,
             convert_to_numpy=True,
             normalize_embeddings=True,
             show_progress_bar=False,
@@ -203,8 +204,12 @@ class VectorStore:
         self._manifest: dict[str, str] = {}
         self._index: faiss.IndexFlatIP | None = None
         self._chunks: list[Chunk] = []
+        self._pdf_summaries: list[dict[str, str | int]] = []
         self._revision: int = 0
         self._state_sig: tuple[tuple[int, int] | None, ...] = (None, None, None, None)
+        self._batch_depth: int = 0
+        self._batch_pending: dict[str, str] = {}
+        self._batch_old_ids: list[str] = []
 
         self._load()
 
@@ -293,11 +298,17 @@ class VectorStore:
         if not self.manifest_path.exists():
             return {}
         try:
-            raw_manifest = json.loads(self.manifest_path.read_text(encoding="utf-8"))
-        except (json.JSONDecodeError, OSError):
-            return {}
+            raw_text = self.manifest_path.read_text(encoding="utf-8")
+            raw_manifest = json.loads(raw_text)
+        except (json.JSONDecodeError, OSError) as exc:
+            raise RuntimeError(
+                f"Library manifest could not be read ({self.manifest_path}): {exc}. "
+                "Restore or delete manifest.json before adding PDFs to avoid data loss."
+            ) from exc
         if not isinstance(raw_manifest, dict):
-            return {}
+            raise RuntimeError(
+                f"Library manifest is invalid ({self.manifest_path}): expected a JSON object."
+            )
         return {
             str(k): str(v)
             for k, v in raw_manifest.items()
@@ -378,6 +389,68 @@ class VectorStore:
             self._revision += 1
 
         self._state_sig = self._current_state_sig()
+        self._refresh_pdf_summaries()
+
+    def _refresh_pdf_summaries(self) -> None:
+        """Compute sorted per-PDF chunk/page counts in memory without reading disk JSON."""
+        chunk_counts: dict[str, int] = {}
+        page_sets: dict[str, set[int]] = {}
+        for chunk in self._chunks:
+            src = chunk.source
+            if src not in self._manifest:
+                continue
+            chunk_counts[src] = chunk_counts.get(src, 0) + 1
+            page_sets.setdefault(src, set()).add(chunk.page)
+        self._pdf_summaries = [
+            {
+                "source": source,
+                "chunks": chunk_counts[source],
+                "pages": len(page_sets[source]),
+            }
+            for source in sorted(chunk_counts)
+        ]
+
+    @contextmanager
+    def batch(self):
+        """Defer FAISS index rebuild and manifest commit until the outer block exits."""
+        self._batch_depth += 1
+        try:
+            yield
+        except Exception:
+            if self._batch_depth == 1:
+                pending_ids = list(self._batch_pending.values())
+                self._batch_pending.clear()
+                self._batch_old_ids.clear()
+                active_ids = set(self._manifest.values())
+                for pending_id in pending_ids:
+                    if pending_id not in active_ids:
+                        self._remove_library_files(pending_id)
+            raise
+        finally:
+            self._batch_depth -= 1
+            if self._batch_depth == 0:
+                pending = dict(self._batch_pending)
+                old_ids = list(self._batch_old_ids)
+                self._batch_pending.clear()
+                self._batch_old_ids.clear()
+                if pending:
+                    try:
+                        with self._write_lock():
+                            disk_manifest = self._read_manifest_dict()
+                            new_manifest = dict(disk_manifest)
+                            new_manifest.update(pending)
+                            self._rebuild_index(new_manifest)
+                            self._commit_manifest(new_manifest)
+                            active_ids = set(new_manifest.values())
+                            for old_id in old_ids:
+                                if old_id not in active_ids:
+                                    self._remove_library_files(old_id)
+                    except Exception:
+                        active_ids = set(self._manifest.values())
+                        for pending_id in pending.values():
+                            if pending_id not in active_ids:
+                                self._remove_library_files(pending_id)
+                        raise
 
     def _ensure_dirs(self) -> None:
         self.library_dir.mkdir(parents=True, exist_ok=True)
@@ -426,6 +499,7 @@ class VectorStore:
             if self.meta_path.exists():
                 self.meta_path.unlink()
             _atomic_write_text(self.chunks_path, "[]")
+            self._refresh_pdf_summaries()
             return
 
         matrix = np.ascontiguousarray(np.vstack(embedding_blocks), dtype=np.float32)
@@ -448,6 +522,7 @@ class VectorStore:
         self._index = index
         self._chunks = all_chunks
         self._revision += 1
+        self._refresh_pdf_summaries()
 
     def _commit_manifest(self, manifest: dict[str, str]) -> None:
         self._ensure_dirs()
@@ -457,12 +532,13 @@ class VectorStore:
         )
         self._manifest = dict(manifest)
         self._state_sig = self._current_state_sig()
+        self._refresh_pdf_summaries()
 
     def _load_existing_entry(
         self,
         source: str,
     ) -> tuple[list[Chunk], np.ndarray, str | None] | None:
-        safe_id = self._manifest.get(source)
+        safe_id = self._batch_pending.get(source) or self._manifest.get(source)
         if not safe_id:
             return None
         meta_path = self._safe_library_path(safe_id, ".json")
@@ -514,6 +590,12 @@ class VectorStore:
             old_pdf_path = self._safe_files_path(old_id, ".pdf")
             if old_pdf_path is not None and old_pdf_path.exists():
                 _atomic_copy_file(old_pdf_path, stored_pdf_path)
+
+        if self._batch_depth > 0:
+            self._batch_pending[source] = safe_id
+            if old_id is not None and old_id != safe_id:
+                self._batch_old_ids.append(old_id)
+            return len(chunks)
 
         new_manifest = dict(self._manifest)
         new_manifest[source] = safe_id
@@ -659,23 +741,9 @@ class VectorStore:
             return True
 
     def list_pdfs(self) -> list[dict[str, str | int]]:
-        """Return sorted summary entries for all indexed PDFs."""
+        """Return sorted summary entries for all indexed PDFs from in-memory metadata."""
         self.reload()
-        items: list[dict[str, str | int]] = []
-        for source in sorted(self._manifest):
-            safe_id = self._manifest[source]
-            meta_path = self._safe_library_path(safe_id, ".json")
-            if meta_path is None or not meta_path.exists():
-                continue
-            meta = json.loads(meta_path.read_text(encoding="utf-8"))
-            items.append(
-                {
-                    "source": source,
-                    "chunks": len(meta.get("chunks", [])),
-                    "pages": len(meta.get("pages", [])),
-                }
-            )
-        return items
+        return [dict(item) for item in self._pdf_summaries]
 
     def search(
         self,
@@ -697,6 +765,8 @@ class VectorStore:
             allowed_sources = set(sources)
             if not allowed_sources:
                 return []
+            if allowed_sources >= set(self._manifest):
+                allowed_sources = None
         else:
             allowed_sources = None
 

@@ -118,6 +118,11 @@ function Install-MissingTool {
     }
 
     if ($Code -ne 0) {
+        Update-SessionPath
+        if (Get-Command $CommandName -ErrorAction SilentlyContinue) {
+            Write-Host "$CommandName is already installed and ready." -ForegroundColor Green
+            return $true
+        }
         Write-Host "winget install for $CommandName failed (exit code $Code)." -ForegroundColor Red
         Write-Host "Install $CommandName manually from: $ManualUrl"
         return $false

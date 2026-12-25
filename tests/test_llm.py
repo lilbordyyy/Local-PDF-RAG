@@ -389,3 +389,112 @@ def test_verify_citations_accepts_missing_pdf_extension() -> None:
     verified, unverified = verify_citations(["A-S Result-2026, p. 1"], results)
     assert verified == ["A-S Result-2026.pdf, p. 1"]
     assert unverified == ()
+
+
+def _mock_stream_response(lines: list[dict]) -> MagicMock:
+    response = MagicMock()
+    encoded = [(json.dumps(item) + "\n").encode("utf-8") for item in lines]
+    response.__iter__.return_value = iter(encoded)
+    response.__enter__.return_value = response
+    response.__exit__.return_value = False
+    return response
+
+
+def test_answer_streams_generate_and_verifies_citations() -> None:
+    client = OllamaClient()
+    results = _sample_results()
+    chunks = [
+        {"response": "Voltage equals "},
+        {"response": "IR [Physics_Ch4.pdf, p. 2]."},
+        {"response": "", "done": True},
+    ]
+    received: list[str] = []
+    captured: dict = {}
+
+    def fake_urlopen(request, timeout):
+        captured["url"] = request.full_url
+        captured["body"] = json.loads(request.data.decode("utf-8"))
+        return _mock_stream_response(chunks)
+
+    with patch.object(client, "_urlopen", side_effect=fake_urlopen):
+        result = client.answer(
+            question="What is Ohms law?",
+            results=results,
+            model="qwen2.5:1.5b",
+            on_token=received.append,
+        )
+
+    assert captured["url"].endswith("/api/generate")
+    assert captured["body"]["stream"] is True
+    assert received == ["Voltage equals ", "IR [Physics_Ch4.pdf, p. 2]."]
+    assert result.found is True
+    assert result.answer == "Voltage equals IR [Physics_Ch4.pdf, p. 2]."
+    assert result.citations == ["Physics_Ch4.pdf, p. 2"]
+
+
+def test_answer_streams_chat_with_vision_images() -> None:
+    client = OllamaClient()
+    results = _sample_results()
+    chunks = [
+        {"message": {"content": "Power equals "}},
+        {"message": {"content": "VI [Physics_Ch4.pdf, p. 5]."}},
+        {"message": {"content": ""}, "done": True},
+    ]
+    received: list[str] = []
+    captured: dict = {}
+
+    def fake_urlopen(request, timeout):
+        captured["url"] = request.full_url
+        captured["body"] = json.loads(request.data.decode("utf-8"))
+        return _mock_stream_response(chunks)
+
+    with patch.object(client, "_urlopen", side_effect=fake_urlopen):
+        result = client.answer(
+            question="Read the table",
+            results=results,
+            model="gemma3:4b",
+            images=["ZmFrZS1wbmc="],
+            on_token=received.append,
+        )
+
+    assert captured["url"].endswith("/api/chat")
+    assert captured["body"]["stream"] is True
+    assert received == ["Power equals ", "VI [Physics_Ch4.pdf, p. 5]."]
+    assert result.found is True
+    assert result.used_vision is True
+    assert result.citations == ["Physics_Ch4.pdf, p. 5"]
+
+
+def test_streaming_raises_on_error_and_truncated_stream() -> None:
+    client = OllamaClient()
+    results = _sample_results()
+
+    with (
+        patch.object(
+            client,
+            "_urlopen",
+            return_value=_mock_stream_response([{"error": "out of memory"}]),
+        ),
+        pytest.raises(OllamaError, match="out of memory"),
+    ):
+        client.answer(
+            question="Test",
+            results=results,
+            model="qwen2.5:1.5b",
+            on_token=lambda _t: None,
+        )
+
+    with (
+        patch.object(
+            client,
+            "_urlopen",
+            return_value=_mock_stream_response([{"response": "partial"}]),
+        ),
+        pytest.raises(OllamaError, match="before completion"),
+    ):
+        client.answer(
+            question="Test",
+            results=results,
+            model="qwen2.5:1.5b",
+            on_token=lambda _t: None,
+        )
