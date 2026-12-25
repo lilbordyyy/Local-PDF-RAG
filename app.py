@@ -354,7 +354,7 @@ def main() -> None:
             with st.status("Adding your PDFs...", expanded=True) as index_status:
                 progress_bar = st.progress(0.0)
                 status_text = st.empty()
-                with tempfile.TemporaryDirectory() as tmp_dir:
+                with tempfile.TemporaryDirectory() as tmp_dir, store.batch():
                     tmp_path = Path(tmp_dir)
                     added_files = 0
                     for uploaded in uploaded_files:
@@ -429,7 +429,7 @@ def main() -> None:
             with st.chat_message("user"):
                 st.markdown(clean_q)
             with st.chat_message("assistant"):
-                with st.spinner("Thinking..."):
+                with st.spinner("Searching notes..."):
                     retrieval_query = _expand_followup_query(clean_q, chat_history)
                     results = retriever.retrieve(
                         retrieval_query,
@@ -452,19 +452,30 @@ def main() -> None:
                         page_images = collect_page_images(store, results, max_pages=2)
                     prior_turns = [(t["question"], t["answer"]) for t in chat_history[-3:]]
                     image_labels = [(img.source, img.page) for img in page_images]
-                    try:
-                        answer_result = client.answer(
-                            question=clean_q,
-                            results=results,
-                            model=active_profile.model,
-                            num_ctx=active_profile.num_ctx,
-                            images=[img.to_base64() for img in page_images] or None,
-                            history=prior_turns or None,
-                            image_labels=image_labels or None,
-                        )
-                    except OllamaError as exc:
-                        st.error(str(exc))
-                        return
+
+                stream_placeholder = st.empty()
+                streamed_parts: list[str] = []
+
+                def _on_token(chunk: str) -> None:
+                    streamed_parts.append(chunk)
+                    stream_placeholder.markdown("".join(streamed_parts) + "▌")
+
+                try:
+                    answer_result = client.answer(
+                        question=clean_q,
+                        results=results,
+                        model=active_profile.model,
+                        num_ctx=active_profile.num_ctx,
+                        images=[img.to_base64() for img in page_images] or None,
+                        history=prior_turns or None,
+                        image_labels=image_labels or None,
+                        on_token=_on_token,
+                    )
+                except OllamaError as exc:
+                    stream_placeholder.empty()
+                    st.error(str(exc))
+                    return
+                stream_placeholder.empty()
 
                 image_by_key = {(img.source, img.page): img.png_bytes for img in page_images}
                 turn_record = {

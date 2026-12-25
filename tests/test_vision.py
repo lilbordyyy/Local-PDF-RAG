@@ -85,3 +85,12 @@ def test_should_use_vision_word_boundaries_urls_and_compact_tables() -> None:
     )
     assert should_use_vision("Explain config settings", plain, mode="auto") is False
     assert should_use_vision("Read the value", compact_table, mode="auto") is True
+
+
+def test_should_use_vision_ignores_table_outside_top_two_chunks() -> None:
+    results = [
+        _result("First plain text chunk.", page=1),
+        _result("Second plain text chunk.", page=2),
+        _result("| Subject | Date |\n| --- | --- |\n| Physics | 17/10/2025 |", page=3),
+    ]
+    assert should_use_vision("What is inertia?", results, mode="auto") is False

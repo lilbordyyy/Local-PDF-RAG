@@ -94,48 +94,62 @@ def extract_pages(
         else:
             zero_based_pages = list(range(total_pages))
 
-        try:
-            raw_pages = pymupdf4llm.to_markdown(
-                doc,
-                pages=zero_based_pages,
-                page_chunks=True,
-                show_progress=False,
-                use_ocr=False,
-            )
-        except Exception as exc:
-            raise ValueError(
-                f"Failed to extract text from {pdf_path.name}: {exc}"
-            ) from exc
-
-        for idx, entry in enumerate(raw_pages):
-            if idx < len(zero_based_pages) and len(raw_pages) == len(zero_based_pages):
-                page_num = zero_based_pages[idx] + 1
+        # Fast pre-scan: route sparse/scanned pages straight to OCR and run
+        # pymupdf4llm layout analysis only on pages with selectable text.
+        text_pages: list[int] = []
+        for z_idx in zero_based_pages:
+            page_num = z_idx + 1
+            quick_text = _normalize_page_text(doc[z_idx].get_text("text"))
+            if len(quick_text) >= min_text_chars:
+                text_pages.append(z_idx)
             else:
-                meta = entry.get("metadata", {}) if isinstance(entry, dict) else {}
-                raw_pnum = meta.get("page_number")
-                if raw_pnum is not None:
-                    page_num = int(raw_pnum)
-                elif isinstance(meta.get("page"), int):
-                    page_num = meta["page"] + 1
-                elif idx < len(zero_based_pages):
-                    page_num = zero_based_pages[idx] + 1
-                else:
-                    continue
-
-            raw_text = entry.get("text", "") if isinstance(entry, dict) else str(entry)
-            normalized = _normalize_page_text(raw_text)
-            if normalized:
-                page_map[page_num] = normalized
-            if len(normalized) < min_text_chars:
+                if quick_text:
+                    page_map[page_num] = quick_text
                 ocr_candidates.append(page_num)
 
-        # Ensure any selected page missing from raw_pages still gets OCR'd.
+        if text_pages:
+            try:
+                raw_pages = pymupdf4llm.to_markdown(
+                    doc,
+                    pages=text_pages,
+                    page_chunks=True,
+                    show_progress=False,
+                    use_ocr=False,
+                )
+            except Exception as exc:
+                raise ValueError(
+                    f"Failed to extract text from {pdf_path.name}: {exc}"
+                ) from exc
+
+            for idx, entry in enumerate(raw_pages):
+                if idx < len(text_pages) and len(raw_pages) == len(text_pages):
+                    page_num = text_pages[idx] + 1
+                else:
+                    meta = entry.get("metadata", {}) if isinstance(entry, dict) else {}
+                    raw_pnum = meta.get("page_number")
+                    if raw_pnum is not None:
+                        page_num = int(raw_pnum)
+                    elif isinstance(meta.get("page"), int):
+                        page_num = meta["page"] + 1
+                    elif idx < len(text_pages):
+                        page_num = text_pages[idx] + 1
+                    else:
+                        continue
+
+                raw_text = entry.get("text", "") if isinstance(entry, dict) else str(entry)
+                normalized = _normalize_page_text(raw_text)
+                if normalized:
+                    page_map[page_num] = normalized
+                if len(normalized) < min_text_chars:
+                    ocr_candidates.append(page_num)
+
+        # Ensure any selected page missing from both maps still gets OCR'd.
         seen_pages = set(page_map) | set(ocr_candidates)
         for z_idx in zero_based_pages:
             p_num = z_idx + 1
             if p_num not in seen_pages:
                 ocr_candidates.append(p_num)
-        ocr_candidates.sort()
+        ocr_candidates = sorted(set(ocr_candidates))
     finally:
         doc.close()
 

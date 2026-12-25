@@ -111,26 +111,29 @@ def main(argv: Sequence[str] | None = None) -> int:
         existing = {entry["source"] for entry in store.list_pdfs()}
         total_chunks = 0
         failed = 0
-        for pdf_file in pdf_files:
-            try:
-                if pdf_file.name in existing:
-                    print(f"Note: replacing existing indexed PDF '{pdf_file.name}'")
-                count = store.add_pdf(
-                    pdf_file,
-                    chunk_size=args.chunk_size,
-                    overlap=args.overlap,
-                    enable_ocr=not args.no_ocr,
-                )
-            except Exception as exc:
-                failed += 1
-                print(f"Failed {pdf_file.name}: {exc}")
-                continue
-            if count == 0:
-                print(f"Warning: {pdf_file.name} produced 0 chunks (possibly scanned/image-only).")
-            else:
-                print(f"Indexed {pdf_file.name}: {count} chunk(s)")
-            total_chunks += count
-            existing.add(pdf_file.name)
+        with store.batch():
+            for pdf_file in pdf_files:
+                try:
+                    if pdf_file.name in existing:
+                        print(f"Note: replacing existing indexed PDF '{pdf_file.name}'")
+                    count = store.add_pdf(
+                        pdf_file,
+                        chunk_size=args.chunk_size,
+                        overlap=args.overlap,
+                        enable_ocr=not args.no_ocr,
+                    )
+                except Exception as exc:
+                    failed += 1
+                    print(f"Failed {pdf_file.name}: {exc}")
+                    continue
+                if count == 0:
+                    print(
+                        f"Warning: {pdf_file.name} produced 0 chunks (possibly scanned/image-only)."
+                    )
+                else:
+                    print(f"Indexed {pdf_file.name}: {count} chunk(s)")
+                total_chunks += count
+                existing.add(pdf_file.name)
         print(
             f"Total indexed: {total_chunks} chunk(s) from {len(pdf_files) - failed} file(s)"
             + (f" ({failed} failed)" if failed else "")

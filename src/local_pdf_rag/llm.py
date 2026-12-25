@@ -7,6 +7,7 @@ import re
 import urllib.error
 import urllib.parse
 import urllib.request
+from collections.abc import Callable
 from dataclasses import dataclass
 
 from local_pdf_rag.config import DEFAULT_OLLAMA_URL
@@ -321,14 +322,16 @@ class OllamaClient:
         num_ctx: int = 3072,
         temperature: float = 0.1,
         system: str = SYSTEM_PROMPT,
+        on_token: Callable[[str], None] | None = None,
     ) -> str:
-        """Send a non-streaming generation request to Ollama /api/generate."""
+        """Send a generation request to Ollama /api/generate (optional token streaming)."""
         url = f"{self.base_url}/api/generate"
+        stream = on_token is not None
         payload = {
             "model": model,
             "system": system,
             "prompt": prompt,
-            "stream": False,
+            "stream": stream,
             "options": {
                 "num_ctx": num_ctx,
                 "temperature": temperature,
@@ -343,7 +346,22 @@ class OllamaClient:
         )
         try:
             with self._urlopen(request, timeout=self.timeout) as response:
-                data = json.loads(response.read().decode("utf-8"))
+                if not stream:
+                    data = json.loads(response.read().decode("utf-8"))
+                    if "response" not in data:
+                        raise OllamaError("Ollama response missing 'response' field.")
+                    return str(data["response"]).strip()
+                parts: list[str] = []
+                for raw_line in response:
+                    line = raw_line.decode("utf-8", errors="replace").strip()
+                    if not line:
+                        continue
+                    data = json.loads(line)
+                    chunk = str(data.get("response", ""))
+                    if chunk:
+                        parts.append(chunk)
+                        on_token(chunk)
+                return "".join(parts).strip()
         except urllib.error.HTTPError as exc:
             detail = exc.read().decode("utf-8", errors="replace").strip()
             raise OllamaError(f"Ollama HTTP {exc.code}: {detail or exc.reason}") from exc
@@ -351,10 +369,6 @@ class OllamaClient:
             raise OllamaError(f"Cannot reach Ollama at {self.base_url}: {exc}") from exc
         except (TimeoutError, OSError, json.JSONDecodeError) as exc:
             raise OllamaError(f"Ollama request failed: {exc}") from exc
-
-        if "response" not in data:
-            raise OllamaError("Ollama response missing 'response' field.")
-        return str(data["response"]).strip()
 
     def chat(
         self,
@@ -364,15 +378,17 @@ class OllamaClient:
         num_ctx: int = 4096,
         temperature: float = 0.1,
         system: str = VISION_SYSTEM_PROMPT,
+        on_token: Callable[[str], None] | None = None,
     ) -> str:
-        """Send a non-streaming multimodal request to Ollama /api/chat."""
+        """Send a multimodal request to Ollama /api/chat (optional token streaming)."""
         url = f"{self.base_url}/api/chat"
+        stream = on_token is not None
         user_message: dict[str, object] = {"role": "user", "content": prompt}
         if images:
             user_message["images"] = list(images)
         payload = {
             "model": model,
-            "stream": False,
+            "stream": stream,
             "messages": [
                 {"role": "system", "content": system},
                 user_message,
@@ -391,7 +407,24 @@ class OllamaClient:
         )
         try:
             with self._urlopen(request, timeout=self.timeout) as response:
-                data = json.loads(response.read().decode("utf-8"))
+                if not stream:
+                    data = json.loads(response.read().decode("utf-8"))
+                    message = data.get("message")
+                    if not isinstance(message, dict) or "content" not in message:
+                        raise OllamaError("Ollama response missing 'message.content' field.")
+                    return str(message["content"]).strip()
+                parts: list[str] = []
+                for raw_line in response:
+                    line = raw_line.decode("utf-8", errors="replace").strip()
+                    if not line:
+                        continue
+                    data = json.loads(line)
+                    message = data.get("message")
+                    chunk = str(message.get("content", "")) if isinstance(message, dict) else ""
+                    if chunk:
+                        parts.append(chunk)
+                        on_token(chunk)
+                return "".join(parts).strip()
         except urllib.error.HTTPError as exc:
             detail = exc.read().decode("utf-8", errors="replace").strip()
             raise OllamaError(f"Ollama HTTP {exc.code}: {detail or exc.reason}") from exc
@@ -399,11 +432,6 @@ class OllamaClient:
             raise OllamaError(f"Cannot reach Ollama at {self.base_url}: {exc}") from exc
         except (TimeoutError, OSError, json.JSONDecodeError) as exc:
             raise OllamaError(f"Ollama request failed: {exc}") from exc
-
-        message = data.get("message")
-        if not isinstance(message, dict) or "content" not in message:
-            raise OllamaError("Ollama response missing 'message.content' field.")
-        return str(message["content"]).strip()
 
     def answer(
         self,
@@ -415,6 +443,7 @@ class OllamaClient:
         images: list[str] | None = None,
         history: list[tuple[str, str]] | None = None,
         image_labels: list[tuple[str, int]] | None = None,
+        on_token: Callable[[str], None] | None = None,
     ) -> AnswerResult:
         """Answer a question strictly from retrieved PDF chunks (and optional page images)."""
         if not results:
@@ -449,6 +478,7 @@ class OllamaClient:
                 num_ctx=num_ctx,
                 temperature=temperature,
                 system=VISION_SYSTEM_PROMPT,
+                on_token=on_token,
             )
         else:
             raw_answer = self.generate(
@@ -457,6 +487,7 @@ class OllamaClient:
                 num_ctx=num_ctx,
                 temperature=temperature,
                 system=SYSTEM_PROMPT,
+                on_token=on_token,
             )
         if _is_not_found(raw_answer):
             return AnswerResult(
