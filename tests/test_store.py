@@ -272,3 +272,32 @@ def test_search_all_sources_uses_unfiltered_faiss_fast_path(tmp_path: Path) -> N
     assert mock_search.call_args.args[1] == 1
 
 
+def test_corrupt_manifest_raises_instead_of_wiping_library(tmp_path: Path) -> None:
+    data_dir = tmp_path / "store"
+    lib_dir = data_dir / "library"
+    lib_dir.mkdir(parents=True)
+    (lib_dir / "manifest.json").write_text("{not valid json", encoding="utf-8")
+
+    with pytest.raises(RuntimeError, match="Library manifest could not be read"):
+        VectorStore(data_dir=data_dir, embedder=FakeEmbedder())
+
+
+def test_batch_failure_cleans_up_staged_files_and_keeps_manifest(tmp_path: Path) -> None:
+    pdf_a = make_pdf(tmp_path / "a.pdf", ["Alpha kinematics formula."])
+    pdf_b = make_pdf(tmp_path / "b.pdf", ["Beta thermodynamics law."])
+
+    data_dir = tmp_path / "store"
+    store = VectorStore(data_dir=data_dir, embedder=FakeEmbedder())
+    store.add_pdf(pdf_a)
+    before_files = sorted(p.name for p in (data_dir / "library").iterdir())
+
+    with pytest.raises(RuntimeError, match="boom"):
+        with store.batch():
+            store.add_pdf(pdf_b)
+            raise RuntimeError("boom")
+
+    after_files = sorted(p.name for p in (data_dir / "library").iterdir())
+    assert after_files == before_files
+    assert [item["source"] for item in store.list_pdfs()] == ["a.pdf"]
+
+

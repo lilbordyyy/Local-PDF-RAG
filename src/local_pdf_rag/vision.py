@@ -62,6 +62,28 @@ def should_use_vision(
     return False
 
 
+def _render_doc_page_png_bytes(
+    doc: pymupdf.Document,
+    page_num: int,
+    dpi: int = 130,
+    max_dim: int = 1280,
+) -> bytes:
+    """Render a 1-indexed page from an open PyMuPDF document to bounded PNG bytes."""
+    if page_num < 1:
+        raise ValueError(f"Page number must be >= 1, got {page_num}")
+    if dpi <= 0 or max_dim <= 0:
+        raise ValueError("dpi and max_dim must be positive")
+    if page_num > len(doc):
+        raise IndexError(f"Page {page_num} out of range ({len(doc)} pages)")
+    page = doc[page_num - 1]
+    base_scale = dpi / 72.0
+    longest = max(page.rect.width, page.rect.height, 1.0)
+    scale = min(base_scale, max_dim / longest)
+    matrix = pymupdf.Matrix(scale, scale)
+    pixmap = page.get_pixmap(matrix=matrix, alpha=False)
+    return pixmap.tobytes("png")
+
+
 def render_page_png_bytes(
     pdf_path: Path,
     page_num: int,
@@ -76,15 +98,7 @@ def render_page_png_bytes(
 
     doc = pymupdf.open(str(pdf_path))
     try:
-        if page_num > len(doc):
-            raise IndexError(f"Page {page_num} out of range for {pdf_path.name} ({len(doc)} pages)")
-        page = doc[page_num - 1]
-        base_scale = dpi / 72.0
-        longest = max(page.rect.width, page.rect.height, 1.0)
-        scale = min(base_scale, max_dim / longest)
-        matrix = pymupdf.Matrix(scale, scale)
-        pixmap = page.get_pixmap(matrix=matrix, alpha=False)
-        return pixmap.tobytes("png")
+        return _render_doc_page_png_bytes(doc, page_num, dpi=dpi, max_dim=max_dim)
     finally:
         doc.close()
 
@@ -128,15 +142,7 @@ def collect_page_images(
                 if doc is None:
                     doc = pymupdf.open(str(pdf_path))
                     open_docs[pdf_path] = doc
-                if page_num < 1 or page_num > len(doc):
-                    continue
-                page = doc[page_num - 1]
-                base_scale = dpi / 72.0
-                longest = max(page.rect.width, page.rect.height, 1.0)
-                scale = min(base_scale, max_dim / longest)
-                matrix = pymupdf.Matrix(scale, scale)
-                pixmap = page.get_pixmap(matrix=matrix, alpha=False)
-                png_bytes = pixmap.tobytes("png")
+                png_bytes = _render_doc_page_png_bytes(doc, page_num, dpi=dpi, max_dim=max_dim)
             except (OSError, ValueError, IndexError, RuntimeError):
                 continue
 

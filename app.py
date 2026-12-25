@@ -76,11 +76,32 @@ def _ordered_profile_keys(profiles: dict) -> list[str]:
     return keys
 
 
+_WINDOWS_RESERVED_STEMS = frozenset(
+    {
+        "CON", "PRN", "AUX", "NUL",
+        *(f"COM{i}" for i in range(1, 10)),
+        *(f"LPT{i}" for i in range(1, 10)),
+    }
+)
+_MD_IMAGE_PATTERN = re.compile(r"!\[([^\]]*)\]\(([^)]*)\)")
+_MD_EXTERNAL_LINK_PATTERN = re.compile(r"\[([^\]]+)\]\((https?://[^)]+)\)", re.IGNORECASE)
+
+
+def _sanitize_markdown_output(text: str) -> str:
+    """Neutralize Markdown images and external links so LLM output stays offline."""
+    cleaned = _MD_IMAGE_PATTERN.sub(lambda m: f"[image: {m.group(1) or 'omitted'}]", text)
+    return _MD_EXTERNAL_LINK_PATTERN.sub(lambda m: m.group(1), cleaned)
+
+
 def _save_uploaded_pdf(uploaded_file, target_dir: Path) -> Path:
     raw_name = str(uploaded_file.name or "")
     safe_name = re.split(r"[/\\]", raw_name)[-1].strip()
+    safe_name = re.sub(r'[<>:"|?*\x00-\x1f]', "_", safe_name).rstrip(". ")
     if not safe_name or safe_name in {".", ".."}:
         raise ValueError(f"Invalid uploaded filename: {raw_name!r}")
+    stem = Path(safe_name).stem.upper()
+    if stem in _WINDOWS_RESERVED_STEMS:
+        safe_name = f"_{safe_name}"
     base_dir = target_dir.resolve()
     dest = (base_dir / safe_name).resolve()
     if dest.parent != base_dir:
@@ -108,7 +129,7 @@ def _render_flash_messages() -> None:
 
 def _render_assistant_message(entry: dict) -> None:
     if entry.get("found", True):
-        st.markdown(entry["answer"])
+        st.markdown(_sanitize_markdown_output(entry["answer"]))
         citations = entry.get("citations") or []
         if citations:
             st.caption("Pages cited: " + " · ".join(f"`{c}`" for c in citations))
@@ -458,7 +479,9 @@ def main() -> None:
 
                 def _on_token(chunk: str) -> None:
                     streamed_parts.append(chunk)
-                    stream_placeholder.markdown("".join(streamed_parts) + "▌")
+                    stream_placeholder.markdown(
+                        _sanitize_markdown_output("".join(streamed_parts)) + "▌"
+                    )
 
                 try:
                     answer_result = client.answer(

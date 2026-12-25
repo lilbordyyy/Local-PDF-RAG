@@ -352,15 +352,22 @@ class OllamaClient:
                         raise OllamaError("Ollama response missing 'response' field.")
                     return str(data["response"]).strip()
                 parts: list[str] = []
+                saw_done = False
                 for raw_line in response:
                     line = raw_line.decode("utf-8", errors="replace").strip()
                     if not line:
                         continue
                     data = json.loads(line)
+                    if "error" in data:
+                        raise OllamaError(f"Ollama stream error: {data['error']}")
                     chunk = str(data.get("response", ""))
                     if chunk:
                         parts.append(chunk)
                         on_token(chunk)
+                    if data.get("done") is True:
+                        saw_done = True
+                if not saw_done:
+                    raise OllamaError("Ollama stream ended before completion.")
                 return "".join(parts).strip()
         except urllib.error.HTTPError as exc:
             detail = exc.read().decode("utf-8", errors="replace").strip()
@@ -414,16 +421,23 @@ class OllamaClient:
                         raise OllamaError("Ollama response missing 'message.content' field.")
                     return str(message["content"]).strip()
                 parts: list[str] = []
+                saw_done = False
                 for raw_line in response:
                     line = raw_line.decode("utf-8", errors="replace").strip()
                     if not line:
                         continue
                     data = json.loads(line)
+                    if "error" in data:
+                        raise OllamaError(f"Ollama stream error: {data['error']}")
                     message = data.get("message")
                     chunk = str(message.get("content", "")) if isinstance(message, dict) else ""
                     if chunk:
                         parts.append(chunk)
                         on_token(chunk)
+                    if data.get("done") is True:
+                        saw_done = True
+                if not saw_done:
+                    raise OllamaError("Ollama stream ended before completion.")
                 return "".join(parts).strip()
         except urllib.error.HTTPError as exc:
             detail = exc.read().decode("utf-8", errors="replace").strip()

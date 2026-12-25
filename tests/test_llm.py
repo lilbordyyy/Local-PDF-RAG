@@ -463,3 +463,38 @@ def test_answer_streams_chat_with_vision_images() -> None:
     assert result.found is True
     assert result.used_vision is True
     assert result.citations == ["Physics_Ch4.pdf, p. 5"]
+
+
+def test_streaming_raises_on_error_and_truncated_stream() -> None:
+    client = OllamaClient()
+    results = _sample_results()
+
+    with (
+        patch.object(
+            client,
+            "_urlopen",
+            return_value=_mock_stream_response([{"error": "out of memory"}]),
+        ),
+        pytest.raises(OllamaError, match="out of memory"),
+    ):
+        client.answer(
+            question="Test",
+            results=results,
+            model="qwen2.5:1.5b",
+            on_token=lambda _t: None,
+        )
+
+    with (
+        patch.object(
+            client,
+            "_urlopen",
+            return_value=_mock_stream_response([{"response": "partial"}]),
+        ),
+        pytest.raises(OllamaError, match="before completion"),
+    ):
+        client.answer(
+            question="Test",
+            results=results,
+            model="qwen2.5:1.5b",
+            on_token=lambda _t: None,
+        )

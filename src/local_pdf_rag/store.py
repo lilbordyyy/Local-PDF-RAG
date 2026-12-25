@@ -298,11 +298,17 @@ class VectorStore:
         if not self.manifest_path.exists():
             return {}
         try:
-            raw_manifest = json.loads(self.manifest_path.read_text(encoding="utf-8"))
-        except (json.JSONDecodeError, OSError):
-            return {}
+            raw_text = self.manifest_path.read_text(encoding="utf-8")
+            raw_manifest = json.loads(raw_text)
+        except (json.JSONDecodeError, OSError) as exc:
+            raise RuntimeError(
+                f"Library manifest could not be read ({self.manifest_path}): {exc}. "
+                "Restore or delete manifest.json before adding PDFs to avoid data loss."
+            ) from exc
         if not isinstance(raw_manifest, dict):
-            return {}
+            raise RuntimeError(
+                f"Library manifest is invalid ({self.manifest_path}): expected a JSON object."
+            )
         return {
             str(k): str(v)
             for k, v in raw_manifest.items()
@@ -410,6 +416,16 @@ class VectorStore:
         self._batch_depth += 1
         try:
             yield
+        except Exception:
+            if self._batch_depth == 1:
+                pending_ids = list(self._batch_pending.values())
+                self._batch_pending.clear()
+                self._batch_old_ids.clear()
+                active_ids = set(self._manifest.values())
+                for pending_id in pending_ids:
+                    if pending_id not in active_ids:
+                        self._remove_library_files(pending_id)
+            raise
         finally:
             self._batch_depth -= 1
             if self._batch_depth == 0:
@@ -418,16 +434,23 @@ class VectorStore:
                 self._batch_pending.clear()
                 self._batch_old_ids.clear()
                 if pending:
-                    with self._write_lock():
-                        disk_manifest = self._read_manifest_dict()
-                        new_manifest = dict(disk_manifest)
-                        new_manifest.update(pending)
-                        self._rebuild_index(new_manifest)
-                        self._commit_manifest(new_manifest)
-                        active_ids = set(new_manifest.values())
-                        for old_id in old_ids:
-                            if old_id not in active_ids:
-                                self._remove_library_files(old_id)
+                    try:
+                        with self._write_lock():
+                            disk_manifest = self._read_manifest_dict()
+                            new_manifest = dict(disk_manifest)
+                            new_manifest.update(pending)
+                            self._rebuild_index(new_manifest)
+                            self._commit_manifest(new_manifest)
+                            active_ids = set(new_manifest.values())
+                            for old_id in old_ids:
+                                if old_id not in active_ids:
+                                    self._remove_library_files(old_id)
+                    except Exception:
+                        active_ids = set(self._manifest.values())
+                        for pending_id in pending.values():
+                            if pending_id not in active_ids:
+                                self._remove_library_files(pending_id)
+                        raise
 
     def _ensure_dirs(self) -> None:
         self.library_dir.mkdir(parents=True, exist_ok=True)
@@ -515,7 +538,7 @@ class VectorStore:
         self,
         source: str,
     ) -> tuple[list[Chunk], np.ndarray, str | None] | None:
-        safe_id = self._manifest.get(source)
+        safe_id = self._batch_pending.get(source) or self._manifest.get(source)
         if not safe_id:
             return None
         meta_path = self._safe_library_path(safe_id, ".json")
@@ -572,7 +595,6 @@ class VectorStore:
             self._batch_pending[source] = safe_id
             if old_id is not None and old_id != safe_id:
                 self._batch_old_ids.append(old_id)
-            self._manifest[source] = safe_id
             return len(chunks)
 
         new_manifest = dict(self._manifest)
