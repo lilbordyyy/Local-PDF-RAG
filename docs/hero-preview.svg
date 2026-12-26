@@ -1,0 +1,46 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="880" height="340" viewBox="0 0 880 340" role="img" aria-label="Local-PDF-RAG offline pipeline and sample cited answer">
+  <rect width="880" height="340" rx="14" fill="#0D1117"/>
+  <rect x="20" y="20" width="840" height="300" rx="12" fill="#161B22" stroke="#30363D" stroke-width="1.5"/>
+
+  <!-- Window chrome -->
+  <circle cx="48" cy="46" r="5.5" fill="#484F58"/>
+  <circle cx="68" cy="46" r="5.5" fill="#484F58"/>
+  <circle cx="88" cy="46" r="5.5" fill="#484F58"/>
+  <text x="112" y="50" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="12" fill="#8B949E">local-pdf-rag · 100% offline</text>
+  <rect x="748" y="34" width="90" height="22" rx="11" fill="#0D1117" stroke="#30363D" stroke-width="1"/>
+  <text x="793" y="49" text-anchor="middle" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="11" fill="#3FB950">v2.0.1</text>
+  <line x1="20" y1="68" x2="860" y2="68" stroke="#30363D" stroke-width="1"/>
+
+  <!-- Pipeline chips -->
+  <text x="48" y="96" font-family="ui-sans-serif, system-ui, -apple-system, Segoe UI, sans-serif" font-size="11" font-weight="600" fill="#8B949E" letter-spacing="0.8">LOCAL RETRIEVAL PIPELINE</text>
+
+  <rect x="48" y="110" width="176" height="58" rx="8" fill="#0D1117" stroke="#30363D" stroke-width="1"/>
+  <text x="64" y="135" font-family="ui-sans-serif, system-ui, -apple-system, Segoe UI, sans-serif" font-size="13" font-weight="600" fill="#E6EDF3">Parse &amp; OCR</text>
+  <text x="64" y="154" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="11" fill="#8B949E">pymupdf4llm · RapidOCR</text>
+
+  <path d="M232 139 L248 139 M243 134 L249 139 L243 144" fill="none" stroke="#58A6FF" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/>
+
+  <rect x="256" y="110" width="176" height="58" rx="8" fill="#0D1117" stroke="#30363D" stroke-width="1"/>
+  <text x="272" y="135" font-family="ui-sans-serif, system-ui, -apple-system, Segoe UI, sans-serif" font-size="13" font-weight="600" fill="#E6EDF3">Hybrid Search</text>
+  <text x="272" y="154" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="11" fill="#8B949E">BGE + Lucene BM25 · RRF</text>
+
+  <path d="M440 139 L456 139 M451 134 L457 139 L451 144" fill="none" stroke="#58A6FF" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/>
+
+  <rect x="464" y="110" width="176" height="58" rx="8" fill="#0D1117" stroke="#30363D" stroke-width="1"/>
+  <text x="480" y="135" font-family="ui-sans-serif, system-ui, -apple-system, Segoe UI, sans-serif" font-size="13" font-weight="600" fill="#E6EDF3">Smart Rerank</text>
+  <text x="480" y="154" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="11" fill="#8B949E">Cross-Encoder (CPU)</text>
+
+  <path d="M648 139 L664 139 M659 134 L665 139 L659 144" fill="none" stroke="#58A6FF" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/>
+
+  <rect x="672" y="110" width="160" height="58" rx="8" fill="#0D1117" stroke="#30363D" stroke-width="1"/>
+  <text x="688" y="135" font-family="ui-sans-serif, system-ui, -apple-system, Segoe UI, sans-serif" font-size="13" font-weight="600" fill="#E6EDF3">Ollama Answer</text>
+  <text x="688" y="154" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="11" fill="#3FB950">Vision on 4 GB+ GPU</text>
+
+  <!-- Sample CLI output -->
+  <rect x="48" y="192" width="784" height="104" rx="8" fill="#0D1117" stroke="#30363D" stroke-width="1"/>
+  <text x="66" y="218" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="12" fill="#58A6FF">$ uv run local-pdf-rag query "What does J = F * delta t = delta p represent?" --rerank</text>
+  <text x="66" y="246" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="12" fill="#3FB950">1. [physics_mechanics.pdf, p. 3]</text>
+  <text x="318" y="246" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="12" fill="#8B949E">(score: 0.0326)</text>
+  <text x="88" y="268" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="12" fill="#E6EDF3">object equals its change in kinetic energy: W_net = delta KE. Average power is P = W / t.</text>
+  <text x="66" y="286" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="11" fill="#8B949E">~5 ms CPU hybrid retrieval · no cloud API · no API keys</text>
+</svg>

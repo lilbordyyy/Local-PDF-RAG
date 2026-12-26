@@ -1,55 +1,37 @@
+<div align="center">
+
 # Local-PDF-RAG
 
-[![CI](https://github.com/lilbordyyy/Local-PDF-RAG/actions/workflows/ci.yml/badge.svg)](https://github.com/lilbordyyy/Local-PDF-RAG/actions/workflows/ci.yml)
+<p><strong>Ask questions about your PDFs offline, with exact page citations.</strong></p>
 
-A local, offline PDF question-answering tool with exact `[filename, p. X]` page citations. No cloud APIs or API keys required.
+[![CI](https://img.shields.io/github/actions/workflow/status/lilbordyyy/Local-PDF-RAG/ci.yml?branch=main&style=flat-square&label=CI&labelColor=0D1117&color=161B22)](https://github.com/lilbordyyy/Local-PDF-RAG/actions/workflows/ci.yml)
+[![Release](https://img.shields.io/github/v/release/lilbordyyy/Local-PDF-RAG?style=flat-square&label=Release&labelColor=0D1117&color=161B22)](https://github.com/lilbordyyy/Local-PDF-RAG/releases)
+[![Platform](https://img.shields.io/badge/Platform-Windows%20%7C%20Linux%20%7C%20macOS-161B22?style=flat-square&labelColor=0D1117)](https://github.com/lilbordyyy/Local-PDF-RAG#quick-start)
+[![License](https://img.shields.io/badge/License-MIT-161B22?style=flat-square&labelColor=0D1117)](LICENSE)
 
-## Status
+<p><a href="#quick-start">Quick Start</a> · <a href="#guides">Guides</a> · <a href="https://github.com/lilbordyyy/Local-PDF-RAG/releases">Releases</a></p>
 
-Version `2.0.1` is ready to use on Windows, Linux, and macOS. It reads text, Markdown tables, and scanned PDFs locally, combines `BAAI/bge-small-en-v1.5`, Lucene BM25, and a CPU cross-encoder reranker, and answers in a multi-turn chat UI through Ollama (with Vision page reading on `4 GB+` presets).
+<img src="docs/hero-preview.svg" width="860" alt="Local-PDF-RAG offline pipeline and sample cited answer">
 
-## Architecture
+</div>
 
-```text
-PDF files --> pymupdf4llm (Markdown + tables) --[sparse page]--> RapidOCR (table-aware)
-                                         |
-                                         v
-                           chunker (900 chars, 120 overlap)
-                                         |
-                                         v
-                    +--------------------+--------------------+
-                    |                                         |
-        bge-small-en-v1.5 (CPU)                       BM25 tokenizer
-                    |                                         |
-                    v                                         v
-           FAISS IndexFlatIP                          Lucene BM25
-                    |                                         |
-                    +------------> RRF fusion <---------------+
-                                         |
-                                         v
-                        Cross-Encoder Reranker (CPU)
-                                         |
-                                         v
-                 Ollama /api/chat (Vision) or /api/generate
-                                         |
-                                         v
-                          Answer + [filename, p. X]
-```
+## Highlights
 
-## Quick Start (Windows)
+- **100% Local & Private:** No cloud APIs or API keys — indexing, search, and chat run on your machine through Ollama.
+- **Exact Page Citations:** Every answer links back to `[filename, p. X]` using hybrid `BAAI/bge-small-en-v1.5`, Lucene BM25, and a CPU cross-encoder reranker.
+- **Tables, OCR & Vision:** Reads Markdown tables with `pymupdf4llm`, handles scanned pages via table-aware `RapidOCR`, and inspects diagrams/graphs with Ollama Vision on `4 GB+` presets.
+- **Version `2.0.1` Ready:** Works on Windows, Linux, and macOS with a multi-turn Streamlit chat UI and CLI.
+
+## Quick Start
+
+**Windows (PowerShell):**
 
 ```powershell
 powershell -ExecutionPolicy Bypass -File .\install.ps1
 powershell -ExecutionPolicy Bypass -File .\run.ps1
 ```
 
-`install.ps1` checks for `uv` and `Ollama` (offers to install missing tools via `winget`, refreshes the session `PATH`, or pass `-AutoInstall`), runs `uv sync --frozen`, asks for your PC tier (`1` Minimum / `2` Recommended / `3` Best), pulls the matching model, and saves `config/hardware_profile.json`. `run.ps1` checks Ollama (starts it in the background if stopped) and launches Streamlit. Pressing `Ctrl+C` in that window stops both Streamlit and Ollama (pass `-KeepOllama` to leave Ollama running).
-
-The first time you index a PDF, `BAAI/bge-small-en-v1.5` (~130 MB) is downloaded once from Hugging Face and cached locally. The first time you ask a question with smart reranking enabled, `cross-encoder/ms-marco-MiniLM-L-6-v2` (~90 MB) is cached the same way. After that, indexing and search run offline. Scanned pages use table-aware local OCR; on Recommended and Best presets, Ollama Vision inspects up to 2 retrieved page images directly for graphs, diagrams, and tables.
-
-## Quick Start (Linux / macOS)
-
-Requires [uv](https://docs.astral.sh/uv/) and [Ollama](https://ollama.com/download). Make sure Ollama is running (`ollama serve`) before running `setup_wizard.py`.
+**Linux / macOS** (requires [uv](https://docs.astral.sh/uv/) and [Ollama](https://ollama.com/download) running via `ollama serve`):
 
 ```bash
 uv sync --frozen
@@ -63,7 +45,42 @@ uv run streamlit run app.py --server.address 127.0.0.1
 | Recommended | 4 GB VRAM GPU | `gemma3:4b` | Yes | ~3.3 GB | `4096` | `5` |
 | Best | 8 GB+ VRAM GPU | `qwen2.5vl:7b` | Yes | ~6.0 GB | `4096` | `6` |
 
-## CLI Usage
+## Guides
+
+<details>
+<summary><strong>Architecture & Pipeline</strong></summary>
+
+```mermaid
+flowchart LR
+  PDF["PDF files"] --> Parse["pymupdf4llm (Markdown + tables)"]
+  Parse -->|sparse page| OCR["RapidOCR (table-aware)"]
+  Parse --> Chunk["Chunker (900 chars, 120 overlap)"]
+  OCR --> Chunk
+  Chunk --> Emb["bge-small-en-v1.5 (CPU) → FAISS IndexFlatIP"]
+  Chunk --> BM25["BM25 tokenizer → Lucene BM25"]
+  Emb --> RRF["RRF fusion"]
+  BM25 --> RRF
+  RRF --> Rerank["Cross-Encoder Reranker (CPU)"]
+  Rerank --> Ollama["Ollama /api/chat (Vision) or /api/generate"]
+  Ollama --> Out["Answer + [filename, p. X]"]
+```
+
+</details>
+
+<details>
+<summary><strong>Setup Notes, First-Run Cache & Upgrading</strong></summary>
+
+- `install.ps1` checks for `uv` and `Ollama` (offers to install missing tools via `winget`, refreshes the session `PATH`, or pass `-AutoInstall`), runs `uv sync --frozen`, asks for your PC tier (`1` Minimum / `2` Recommended / `3` Best), pulls the matching model, and saves `config/hardware_profile.json`.
+- `run.ps1` checks Ollama (starts it in the background if stopped) and launches Streamlit. Pressing `Ctrl+C` in that window stops both Streamlit and Ollama (pass `-KeepOllama` to leave Ollama running).
+- The first time you index a PDF, `BAAI/bge-small-en-v1.5` (~130 MB) is downloaded once from Hugging Face and cached locally. The first time you ask a question with smart reranking enabled, `cross-encoder/ms-marco-MiniLM-L-6-v2` (~90 MB) is cached the same way. After that, indexing and search run offline.
+- On Recommended and Best presets, Ollama Vision inspects up to 2 retrieved page images directly for graphs, diagrams, and tables.
+- Data is stored locally in `data/library/` (per-PDF chunk metadata and vectors), `data/files/` (local PDF copies used by Vision page reading), and `data/index/` (FAISS index and embedding model metadata).
+- **Upgrading from `v1.x` to `v2.0.0`:** delete `data\` (or run `uninstall.ps1` and pick option 1) and re-add your PDFs so vectors use `BAAI/bge-small-en-v1.5` and `data/files/` is populated for Vision.
+
+</details>
+
+<details>
+<summary><strong>CLI Usage & Sample Output</strong></summary>
 
 Index a single PDF or a folder of PDFs (per-page OCR runs automatically on scanned pages; pass `--no-ocr` to skip OCR):
 
@@ -100,11 +117,10 @@ Delete a PDF from the library:
 uv run local-pdf-rag delete Physics_Ch4.pdf
 ```
 
-Data is stored locally in `data/library/` (per-PDF chunk metadata and vectors), `data/files/` (local PDF copies used by Vision page reading), and `data/index/` (FAISS index and embedding model metadata).
+</details>
 
-Upgrading from `v1.x` to `v2.0.0`: delete `data\` (or run `uninstall.ps1` and pick option 1) and re-add your PDFs so vectors use `BAAI/bge-small-en-v1.5` and `data/files/` is populated for Vision.
-
-## Smoke Benchmark
+<details>
+<summary><strong>Smoke Benchmark</strong></summary>
 
 Run the evaluation harness yourself:
 
@@ -125,7 +141,10 @@ Small smoke benchmark baseline (`v1.2.1`, before the `v2.0.0` `bge-small` + rera
 
 Hybrid retrieval runs in roughly `5 ms` per query on CPU while keeping exact symbol, Unicode/Greek, and formula matching alongside semantic search.
 
-## Tests and Linting
+</details>
+
+<details>
+<summary><strong>Tests, Linting & Uninstall</strong></summary>
 
 Unit tests run offline using generated PDFs, a deterministic fake embedder, and mocked Ollama HTTP responses:
 
@@ -134,20 +153,20 @@ uv run ruff check .
 uv run pytest -v
 ```
 
-## Uninstall (Windows)
-
-Run the interactive uninstaller to choose what to remove (indexed PDFs, `.venv`, cached models, or Ollama). All prompts default to No:
+On Windows, run the interactive uninstaller to choose what to remove (indexed PDFs, `.venv`, cached models, or Ollama). All prompts default to No:
 
 ```powershell
 powershell -ExecutionPolicy Bypass -File .\uninstall.ps1
 ```
 
-## Contributing
+</details>
 
-Issues and pull requests are welcome. See [CONTRIBUTING.md](CONTRIBUTING.md).
+---
 
-Built and tested with help from Google Antigravity.
+<div align="center">
 
-## License
+**Built by [lilbordyyy](https://github.com/lilbordyyy)** · [Contributing](CONTRIBUTING.md) · [MIT License](LICENSE) · [Support via Finance HQ](https://lilbordyyy.github.io/Finance-HQ/)
 
-MIT (`lilbordyyy`).
+<sub>Built and tested with help from Google Antigravity.</sub>
+
+</div>
