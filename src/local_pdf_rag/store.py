@@ -205,6 +205,7 @@ class VectorStore:
         self._index: faiss.IndexFlatIP | None = None
         self._chunks: list[Chunk] = []
         self._pdf_summaries: list[dict[str, str | int]] = []
+        self._source_indices: dict[str, list[int]] = {}
         self._revision: int = 0
         self._state_sig: tuple[tuple[int, int] | None, ...] = (None, None, None, None)
         self._batch_depth: int = 0
@@ -392,15 +393,18 @@ class VectorStore:
         self._refresh_pdf_summaries()
 
     def _refresh_pdf_summaries(self) -> None:
-        """Compute sorted per-PDF chunk/page counts in memory without reading disk JSON."""
+        """Compute sorted per-PDF chunk/page counts and index offsets in memory."""
         chunk_counts: dict[str, int] = {}
         page_sets: dict[str, set[int]] = {}
-        for chunk in self._chunks:
+        source_indices: dict[str, list[int]] = {}
+        for idx, chunk in enumerate(self._chunks):
             src = chunk.source
             if src not in self._manifest:
                 continue
             chunk_counts[src] = chunk_counts.get(src, 0) + 1
             page_sets.setdefault(src, set()).add(chunk.page)
+            source_indices.setdefault(src, []).append(idx)
+        self._source_indices = source_indices
         self._pdf_summaries = [
             {
                 "source": source,
@@ -439,7 +443,48 @@ class VectorStore:
                             disk_manifest = self._read_manifest_dict()
                             new_manifest = dict(disk_manifest)
                             new_manifest.update(pending)
-                            self._rebuild_index(new_manifest)
+                            appended = False
+                            if (
+                                not old_ids
+                                and self._index is not None
+                                and len(self._chunks) == self._index.ntotal
+                                and disk_manifest == self._manifest
+                                and not any(src in disk_manifest for src in pending)
+                            ):
+                                added_chunks: list[Chunk] = []
+                                added_blocks: list[np.ndarray] = []
+                                dims_ok = True
+                                for source in sorted(pending):
+                                    safe_id = pending[source]
+                                    meta_path = self._safe_library_path(safe_id, ".json")
+                                    vec_path = self._safe_library_path(safe_id, ".npy")
+                                    if (
+                                        meta_path is None
+                                        or vec_path is None
+                                        or not meta_path.exists()
+                                        or not vec_path.exists()
+                                    ):
+                                        dims_ok = False
+                                        break
+                                    meta = json.loads(meta_path.read_text(encoding="utf-8"))
+                                    doc_chunks = [Chunk(**item) for item in meta["chunks"]]
+                                    doc_vectors = _normalize_vectors(np.load(vec_path))
+                                    if (
+                                        len(doc_chunks) != doc_vectors.shape[0]
+                                        or doc_vectors.shape[1] != self._index.d
+                                    ):
+                                        dims_ok = False
+                                        break
+                                    added_chunks.extend(doc_chunks)
+                                    added_blocks.append(doc_vectors)
+                                if dims_ok and added_blocks:
+                                    added_matrix = np.ascontiguousarray(
+                                        np.vstack(added_blocks), dtype=np.float32
+                                    )
+                                    self._append_to_index(added_chunks, added_matrix)
+                                    appended = True
+                            if not appended:
+                                self._rebuild_index(new_manifest)
                             self._commit_manifest(new_manifest)
                             active_ids = set(new_manifest.values())
                             for old_id in old_ids:
@@ -465,6 +510,37 @@ class VectorStore:
         pdf_path = self._safe_files_path(safe_id, ".pdf")
         if pdf_path is not None and pdf_path.exists():
             pdf_path.unlink()
+
+    def _persist_index(self, index: faiss.IndexFlatIP, chunks: list[Chunk]) -> None:
+        """Atomically persist the FAISS index, compact chunks JSON, and model metadata."""
+        serialized = faiss.serialize_index(index).tobytes()
+        _atomic_write_bytes(self.faiss_index_path, serialized)
+        _atomic_write_text(
+            self.chunks_path,
+            json.dumps([asdict(chunk) for chunk in chunks], separators=(",", ":")),
+        )
+        embed_model = getattr(self.embedder, "model_name", None)
+        if embed_model:
+            _atomic_write_text(
+                self.meta_path,
+                json.dumps({"embedding_model": str(embed_model)}, indent=2),
+            )
+
+    def _append_to_index(self, new_chunks: list[Chunk], new_vectors: np.ndarray) -> None:
+        """Incrementally append new chunks/vectors to the loaded FAISS index and persist."""
+        if self._index is None:
+            raise RuntimeError("Cannot append to an uninitialized FAISS index.")
+        vectors = np.ascontiguousarray(new_vectors, dtype=np.float32)
+        self._index.add(vectors)
+        updated_chunks = [*self._chunks, *new_chunks]
+        try:
+            self._persist_index(self._index, updated_chunks)
+        except Exception:
+            self._load()
+            raise
+        self._chunks = updated_chunks
+        self._revision += 1
+        self._refresh_pdf_summaries()
 
     def _rebuild_index(self, manifest: dict[str, str]) -> None:
         """Rebuild and atomically persist the unified FAISS index and chunk list."""
@@ -506,18 +582,7 @@ class VectorStore:
         index = faiss.IndexFlatIP(matrix.shape[1])
         index.add(matrix)
 
-        serialized = faiss.serialize_index(index).tobytes()
-        _atomic_write_bytes(self.faiss_index_path, serialized)
-        _atomic_write_text(
-            self.chunks_path,
-            json.dumps([asdict(chunk) for chunk in all_chunks], indent=2),
-        )
-        embed_model = getattr(self.embedder, "model_name", None)
-        if embed_model:
-            _atomic_write_text(
-                self.meta_path,
-                json.dumps({"embedding_model": str(embed_model)}, indent=2),
-            )
+        self._persist_index(index, all_chunks)
 
         self._index = index
         self._chunks = all_chunks
@@ -602,7 +667,16 @@ class VectorStore:
 
         # Commit FAISS index + chunks.json BEFORE swapping manifest.json so readers never
         # observe a new manifest pointing at an old index.
-        self._rebuild_index(new_manifest)
+        if (
+            old_id is None
+            and source not in self._manifest
+            and self._index is not None
+            and len(self._chunks) == self._index.ntotal
+            and vectors.shape[1] == self._index.d
+        ):
+            self._append_to_index(chunks, vectors)
+        else:
+            self._rebuild_index(new_manifest)
         self._commit_manifest(new_manifest)
 
         if old_id is not None and old_id != safe_id:
@@ -770,17 +844,29 @@ class VectorStore:
         else:
             allowed_sources = None
 
-        query_vec = _normalize_vectors(self.embedder.embed([query]))
-        k = self._index.ntotal if allowed_sources is not None else min(top_k, self._index.ntotal)
+        if allowed_sources is not None:
+            allowed_ids = [
+                idx
+                for src in allowed_sources
+                for idx in self._source_indices.get(src, ())
+            ]
+            if not allowed_ids:
+                return []
+            query_vec = _normalize_vectors(self.embedder.embed([query]))
+            k = min(top_k, len(allowed_ids))
+            sel = faiss.IDSelectorBatch(np.asarray(allowed_ids, dtype=np.int64))
+            params = faiss.SearchParameters(sel=sel)
+            scores, indices = self._index.search(query_vec, k, params=params)
+        else:
+            query_vec = _normalize_vectors(self.embedder.embed([query]))
+            k = min(top_k, self._index.ntotal)
+            scores, indices = self._index.search(query_vec, k)
 
-        scores, indices = self._index.search(query_vec, k)
         results: list[SearchResult] = []
         for score, idx in zip(scores[0], indices[0], strict=False):
             if idx < 0:
                 continue
             chunk = self._chunks[int(idx)]
-            if allowed_sources is not None and chunk.source not in allowed_sources:
-                continue
             results.append(SearchResult(chunk=chunk, score=float(score)))
             if len(results) >= top_k:
                 break

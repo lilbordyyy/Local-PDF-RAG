@@ -301,3 +301,87 @@ def test_batch_failure_cleans_up_staged_files_and_keeps_manifest(tmp_path: Path)
     assert [item["source"] for item in store.list_pdfs()] == ["a.pdf"]
 
 
+def test_add_new_pdf_uses_incremental_append_without_full_rebuild(tmp_path: Path) -> None:
+    from unittest.mock import patch
+
+    pdf_a = make_pdf(tmp_path / "a.pdf", ["Alpha kinematics formula."])
+    pdf_b = make_pdf(tmp_path / "b.pdf", ["Beta thermodynamics law."])
+
+    data_dir = tmp_path / "store"
+    embedder = FakeEmbedder()
+    store = VectorStore(data_dir=data_dir, embedder=embedder)
+    store.add_pdf(pdf_a)
+
+    with patch.object(store, "_rebuild_index", wraps=store._rebuild_index) as mock_rebuild:
+        store.add_pdf(pdf_b)
+
+    mock_rebuild.assert_not_called()
+    assert [item["source"] for item in store.list_pdfs()] == ["a.pdf", "b.pdf"]
+    assert store.search("thermodynamics", top_k=1)[0].chunk.source == "b.pdf"
+
+    reloaded = VectorStore(data_dir=data_dir, embedder=embedder)
+    assert [item["source"] for item in reloaded.list_pdfs()] == ["a.pdf", "b.pdf"]
+
+
+def test_batch_append_on_existing_store_skips_full_rebuild(tmp_path: Path) -> None:
+    from unittest.mock import patch
+
+    pdf_a = make_pdf(tmp_path / "a.pdf", ["Alpha kinematics formula."])
+    pdf_b = make_pdf(tmp_path / "b.pdf", ["Beta thermodynamics law."])
+    pdf_c = make_pdf(tmp_path / "c.pdf", ["Gamma wave interference."])
+
+    data_dir = tmp_path / "store"
+    embedder = FakeEmbedder()
+    store = VectorStore(data_dir=data_dir, embedder=embedder)
+    store.add_pdf(pdf_a)
+
+    with (
+        patch.object(store, "_rebuild_index", wraps=store._rebuild_index) as mock_rebuild,
+        store.batch(),
+    ):
+        store.add_pdf(pdf_b)
+        store.add_pdf(pdf_c)
+
+    mock_rebuild.assert_not_called()
+    reloaded = VectorStore(data_dir=data_dir, embedder=embedder)
+    assert [item["source"] for item in reloaded.list_pdfs()] == ["a.pdf", "b.pdf", "c.pdf"]
+
+
+def test_filtered_search_uses_id_selector_with_bounded_k(tmp_path: Path) -> None:
+    from unittest.mock import patch
+
+    pdf_a = make_pdf(tmp_path / "a.pdf", ["Alpha page one.", "Alpha page two."])
+    pdf_b = make_pdf(tmp_path / "b.pdf", ["Beta page one.", "Beta page two."])
+    pdf_c = make_pdf(tmp_path / "c.pdf", ["Gamma page one.", "Gamma page two."])
+
+    store = VectorStore(data_dir=tmp_path / "store", embedder=FakeEmbedder())
+    with store.batch():
+        store.add_pdf(pdf_a)
+        store.add_pdf(pdf_b)
+        store.add_pdf(pdf_c)
+
+    assert store._index is not None
+    with patch.object(store._index, "search", wraps=store._index.search) as mock_search:
+        results = store.search("Alpha", top_k=1, sources=["a.pdf"])
+
+    assert mock_search.call_args.args[1] == 1
+    assert "params" in mock_search.call_args.kwargs
+    assert len(results) == 1
+    assert results[0].chunk.source == "a.pdf"
+
+
+def test_filtered_search_unknown_source_skips_embedding(tmp_path: Path) -> None:
+    from unittest.mock import patch
+
+    pdf_a = make_pdf(tmp_path / "a.pdf", ["Alpha page one."])
+    embedder = FakeEmbedder()
+    store = VectorStore(data_dir=tmp_path / "store", embedder=embedder)
+    store.add_pdf(pdf_a)
+
+    with patch.object(embedder, "embed", wraps=embedder.embed) as mock_embed:
+        results = store.search("energy", top_k=5, sources=["unknown.pdf"])
+
+    assert results == []
+    mock_embed.assert_not_called()
+
+
