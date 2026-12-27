@@ -147,3 +147,128 @@ def test_extract_pages_skips_pymupdf4llm_for_scanned_pages(tmp_path: Path) -> No
         (1, "OCR text from page 1 with enough characters."),
         (2, "OCR text from page 2 with enough characters."),
     ]
+
+
+def test_extract_pages_fast_paths_plain_prose_pages(tmp_path: Path) -> None:
+    from unittest.mock import patch
+
+    pdf_path = make_pdf(
+        tmp_path / "plain.pdf",
+        [
+            "Newton first law states that an object remains at rest unless acted on.\n\n"
+            "The second law relates net force to mass and acceleration.",
+        ],
+    )
+
+    with patch("local_pdf_rag.ingest.pymupdf4llm.to_markdown") as mock_md:
+        pages = extract_pages(pdf_path, enable_ocr=False)
+
+    mock_md.assert_not_called()
+    assert len(pages) == 1
+    assert pages[0][0] == 1
+    assert "Newton first law" in pages[0][1]
+    assert "second law relates net force" in pages[0][1]
+
+
+def test_extract_pages_routes_drawn_table_pages_to_pymupdf4llm(tmp_path: Path) -> None:
+    from unittest.mock import patch
+
+    import pymupdf
+
+    pdf_path = tmp_path / "table.pdf"
+    doc = pymupdf.open()
+    page = doc.new_page()
+    for y in (100, 130, 160, 190):
+        page.draw_line((72, y), (400, y))
+    page.insert_text((80, 120), "Header A Header B Header C")
+    page.insert_text((80, 150), "Value 1 Value 2 Value 3")
+    doc.save(str(pdf_path))
+    doc.close()
+
+    with patch(
+        "local_pdf_rag.ingest.pymupdf4llm.to_markdown",
+        return_value=[{"text": "| A | B |\n| --- | --- |\n| 1 | 2 |", "metadata": {"page": 0}}],
+    ) as mock_md:
+        pages = extract_pages(pdf_path, enable_ocr=False)
+
+    mock_md.assert_called_once()
+    assert mock_md.call_args.kwargs["pages"] == [0]
+    assert pages == [(1, "| A | B |\n| --- | --- |\n| 1 | 2 |")]
+
+
+def test_extract_pages_routes_two_column_pages_to_pymupdf4llm(tmp_path: Path) -> None:
+    from unittest.mock import patch
+
+    import pymupdf
+
+    pdf_path = tmp_path / "two_col.pdf"
+    doc = pymupdf.open()
+    page = doc.new_page()
+    page.insert_textbox(
+        pymupdf.Rect(50, 72, 250, 300),
+        "Left column text discussing kinematics and velocity over time.",
+        fontsize=11,
+    )
+    page.insert_textbox(
+        pymupdf.Rect(300, 72, 520, 300),
+        "Right column text discussing momentum and conservation laws.",
+        fontsize=11,
+    )
+    doc.save(str(pdf_path))
+    doc.close()
+
+    with patch(
+        "local_pdf_rag.ingest.pymupdf4llm.to_markdown",
+        return_value=[{"text": "Ordered two-column markdown text.", "metadata": {"page": 0}}],
+    ) as mock_md:
+        pages = extract_pages(pdf_path, enable_ocr=False)
+
+    mock_md.assert_called_once()
+    assert mock_md.call_args.kwargs["pages"] == [0]
+    assert pages == [(1, "Ordered two-column markdown text.")]
+
+
+def test_extract_pages_mixed_pdf_routes_only_layout_pages(tmp_path: Path) -> None:
+    from unittest.mock import patch
+
+    import pymupdf
+
+    pdf_path = tmp_path / "mixed.pdf"
+    doc = pymupdf.open()
+
+    # Page 1 (index 0): plain single-column prose
+    p1 = doc.new_page()
+    p1.insert_textbox(
+        pymupdf.Rect(72, 72, 520, 400),
+        "Plain single-column prose with enough selectable text for fast path.",
+        fontsize=11,
+    )
+
+    # Page 2 (index 1): drawn table grid (>= 4 drawings)
+    p2 = doc.new_page()
+    for y in (100, 130, 160, 190):
+        p2.draw_line((72, y), (400, y))
+    p2.insert_text((80, 120), "ColA ColB ColC table row text")
+
+    # Page 3 (index 2): empty/scanned
+    doc.new_page()
+
+    doc.save(str(pdf_path))
+    doc.close()
+
+    def fake_ocr(_path: Path, page_numbers: list[int]) -> dict[int, str]:
+        return {p: f"Scanned OCR content for page {p}." for p in page_numbers}
+
+    with patch(
+        "local_pdf_rag.ingest.pymupdf4llm.to_markdown",
+        return_value=[{"text": "Layout markdown for page 2.", "metadata": {"page": 1}}],
+    ) as mock_md:
+        pages = extract_pages(pdf_path, enable_ocr=True, ocr_fn=fake_ocr)
+
+    mock_md.assert_called_once()
+    assert mock_md.call_args.kwargs["pages"] == [1]
+    assert pages == [
+        (1, "Plain single-column prose with enough selectable text for fast path."),
+        (2, "Layout markdown for page 2."),
+        (3, "Scanned OCR content for page 3."),
+    ]

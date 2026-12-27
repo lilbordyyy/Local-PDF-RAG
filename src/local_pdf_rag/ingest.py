@@ -59,6 +59,30 @@ class Chunk:
     text: str
 
 
+def _page_needs_layout_markdown(page: pymupdf.Page) -> bool:
+    """Return True when a page has drawings, tables, or side-by-side text columns."""
+    if len(page.get_drawings()) >= 4:
+        return True
+
+    text_blocks = [
+        b
+        for b in page.get_text("blocks")
+        if len(b) >= 7 and b[6] == 0 and str(b[4]).strip()
+    ]
+    text_blocks.sort(key=lambda b: (b[1], b[0]))
+    for i, bi in enumerate(text_blocks):
+        x0_i, y0_i, x1_i, y1_i = bi[0], bi[1], bi[2], bi[3]
+        for bj in text_blocks[i + 1 :]:
+            x0_j, y0_j, x1_j, y1_j = bj[0], bj[1], bj[2], bj[3]
+            if y0_j >= y1_i - 2.0:
+                break
+            if min(y1_i, y1_j) - max(y0_i, y0_j) > 2.0 and (
+                x0_j >= x1_i + 8.0 or x0_i >= x1_j + 8.0
+            ):
+                return True
+    return False
+
+
 def extract_pages(
     pdf_path: Path,
     enable_ocr: bool = True,
@@ -94,24 +118,28 @@ def extract_pages(
         else:
             zero_based_pages = list(range(total_pages))
 
-        # Fast pre-scan: route sparse/scanned pages straight to OCR and run
-        # pymupdf4llm layout analysis only on pages with selectable text.
-        text_pages: list[int] = []
+        # Fast pre-scan: route sparse/scanned pages to OCR, plain single-column
+        # prose directly to quick_text, and layout-heavy pages to pymupdf4llm.
+        layout_pages: list[int] = []
         for z_idx in zero_based_pages:
             page_num = z_idx + 1
-            quick_text = _normalize_page_text(doc[z_idx].get_text("text"))
+            page = doc[z_idx]
+            quick_text = _normalize_page_text(page.get_text("text"))
             if len(quick_text) >= min_text_chars:
-                text_pages.append(z_idx)
+                if _page_needs_layout_markdown(page):
+                    layout_pages.append(z_idx)
+                else:
+                    page_map[page_num] = quick_text
             else:
                 if quick_text:
                     page_map[page_num] = quick_text
                 ocr_candidates.append(page_num)
 
-        if text_pages:
+        if layout_pages:
             try:
                 raw_pages = pymupdf4llm.to_markdown(
                     doc,
-                    pages=text_pages,
+                    pages=layout_pages,
                     page_chunks=True,
                     show_progress=False,
                     use_ocr=False,
@@ -122,8 +150,8 @@ def extract_pages(
                 ) from exc
 
             for idx, entry in enumerate(raw_pages):
-                if idx < len(text_pages) and len(raw_pages) == len(text_pages):
-                    page_num = text_pages[idx] + 1
+                if idx < len(layout_pages) and len(raw_pages) == len(layout_pages):
+                    page_num = layout_pages[idx] + 1
                 else:
                     meta = entry.get("metadata", {}) if isinstance(entry, dict) else {}
                     raw_pnum = meta.get("page_number")
@@ -131,8 +159,8 @@ def extract_pages(
                         page_num = int(raw_pnum)
                     elif isinstance(meta.get("page"), int):
                         page_num = meta["page"] + 1
-                    elif idx < len(text_pages):
-                        page_num = text_pages[idx] + 1
+                    elif idx < len(layout_pages):
+                        page_num = layout_pages[idx] + 1
                     else:
                         continue
 
