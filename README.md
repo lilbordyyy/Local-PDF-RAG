@@ -9,7 +9,7 @@
 [![Platform](https://img.shields.io/badge/Platform-Windows%20%7C%20Linux%20%7C%20macOS-161B22?style=flat-square&labelColor=0D1117)](https://github.com/lilbordyyy/Local-PDF-RAG#quick-start)
 [![License](https://img.shields.io/badge/License-MIT-161B22?style=flat-square&labelColor=0D1117)](LICENSE)
 
-<p><a href="#quick-start">Quick Start</a> · <a href="#guides">Guides</a> · <a href="https://github.com/lilbordyyy/Local-PDF-RAG/releases">Releases</a></p>
+<p><a href="#quick-start">Quick Start</a> · <a href="#faq">FAQ</a> · <a href="#guides">Guides</a> · <a href="https://github.com/lilbordyyy/Local-PDF-RAG/releases">Releases</a></p>
 
 <img src="docs/hero-preview.svg" width="860" alt="Local-PDF-RAG offline pipeline and sample cited answer">
 
@@ -46,6 +46,27 @@ uv run streamlit run app.py --server.address 127.0.0.1
 | Best | 8 GB+ VRAM GPU | `qwen2.5vl:7b` | Yes | ~6.0 GB | `4096` | `6` |
 
 ## Guides
+
+<a id="faq"></a>
+<details>
+<summary><strong>FAQ</strong></summary>
+
+**What does Local-PDF-RAG do?**
+You add PDF files (notes, textbooks, reports) and ask questions in a local chat window. It answers using your PDFs and cites the exact file name and page number.
+
+**Are my PDFs uploaded to the cloud or any AI company?**
+No. Everything runs on your own computer through Ollama, with no API keys or accounts.
+
+**Does it need internet?**
+Only during first-time setup to download the AI models (~220 MB of search models plus your chosen Ollama model). After that, it works offline.
+
+**Do I need an expensive GPU or coding skills?**
+No. Run `install.ps1` once, pick your PC tier (even an 8 GB RAM laptop works on the Minimum preset), and launch the chat UI with `run.ps1`.
+
+**How do I uninstall it?**
+Run `uninstall.ps1` to remove indexed data, cached models, or the whole setup cleanly.
+
+</details>
 
 <details>
 <summary><strong>Architecture & Pipeline</strong></summary>
