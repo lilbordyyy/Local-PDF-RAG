@@ -4,8 +4,10 @@ from __future__ import annotations
 
 import json
 import sys
+from contextlib import contextmanager
 from pathlib import Path
 from types import SimpleNamespace
+from unittest.mock import patch
 
 import pytest
 
@@ -88,38 +90,74 @@ def test_save_uploaded_pdf_handles_reserved_names_and_illegal_chars(tmp_path: Pa
     assert ":" not in dest2.name and "*" not in dest2.name and "?" not in dest2.name
 
 
-def test_app_renders_empty_state_with_apptest(tmp_path: Path) -> None:
-    from unittest.mock import patch
+@contextmanager
+def _isolated_apptest_env(data_dir: Path, profile_path: Path):
+    import streamlit as st
+    from conftest import FakeEmbedder
 
+    import local_pdf_rag.config as rag_config
+    import local_pdf_rag.llm as rag_llm
+    import local_pdf_rag.store as rag_store
+
+    st.cache_data.clear()
+    st.cache_resource.clear()
+    try:
+        with (
+            patch.object(rag_config, "DEFAULT_DATA_DIR", data_dir),
+            patch.object(rag_config, "DEFAULT_ACTIVE_PROFILE_PATH", profile_path),
+            patch.object(
+                rag_store,
+                "SentenceTransformerEmbedder",
+                side_effect=lambda *args, **kwargs: FakeEmbedder(),
+            ) as mock_embedder_cls,
+            patch.object(
+                rag_llm.OllamaClient,
+                "_urlopen",
+                side_effect=AssertionError("Live Ollama HTTP call is forbidden in unit tests"),
+            ) as mock_urlopen,
+            patch.object(
+                rag_llm.OllamaClient,
+                "check_status",
+                return_value=rag_llm.OllamaStatus(running=False, models=[]),
+            ) as mock_check_status,
+        ):
+            yield SimpleNamespace(
+                embedder_cls=mock_embedder_cls,
+                urlopen=mock_urlopen,
+                check_status=mock_check_status,
+            )
+    finally:
+        st.cache_data.clear()
+        st.cache_resource.clear()
+
+
+def test_app_renders_empty_state_with_apptest(tmp_path: Path) -> None:
     from conftest import FakeEmbedder
     from streamlit.testing.v1 import AppTest
 
-    from local_pdf_rag.llm import OllamaStatus
+    data_dir = tmp_path / "store"
+    profile_path = tmp_path / "hardware_profile.json"
 
-    with (
-        patch.object(rag_app, "DEFAULT_DATA_DIR", tmp_path / "store"),
-        patch.object(rag_app, "_get_embedder", return_value=FakeEmbedder()),
-        patch.object(
-            rag_app,
-            "_cached_ollama_status",
-            return_value=OllamaStatus(running=False, models=[]),
-        ),
-    ):
+    with _isolated_apptest_env(data_dir=data_dir, profile_path=profile_path) as mocks:
         at = AppTest.from_file(str(ROOT_DIR / "app.py")).run(timeout=15)
 
     assert not at.exception
+    mocks.urlopen.assert_not_called()
+    mocks.check_status.assert_called_once()
+    mocks.embedder_cls.assert_called_once()
+    store = at.session_state["vector_store"]
+    assert store.data_dir == data_dir
+    assert isinstance(store.embedder, FakeEmbedder)
     assert any("local-pdf-rag" in t.value for t in at.title)
+    assert any("Add a PDF on the left to get started." in info.value for info in at.info)
+    assert not profile_path.exists()
 
 
 def test_app_preserves_custom_hardware_profile_with_apptest(tmp_path: Path) -> None:
-    from unittest.mock import patch
-
     from conftest import FakeEmbedder
     from streamlit.testing.v1 import AppTest
 
-    from local_pdf_rag.config import load_profiles
-    from local_pdf_rag.llm import OllamaStatus
-
+    data_dir = tmp_path / "store"
     profile_path = tmp_path / "hardware_profile.json"
     saved_profile = {
         "tier": "custom_gpu",
@@ -135,18 +173,19 @@ def test_app_preserves_custom_hardware_profile_with_apptest(tmp_path: Path) -> N
     profile_path.write_text(json.dumps(saved_profile), encoding="utf-8")
     original_contents = profile_path.read_bytes()
 
-    with (
-        patch.object(rag_app, "DEFAULT_DATA_DIR", tmp_path / "store"),
-        patch.object(rag_app, "DEFAULT_ACTIVE_PROFILE_PATH", profile_path),
-        patch.object(rag_app, "load_profiles", return_value=load_profiles()),
-        patch.object(rag_app, "_get_embedder", return_value=FakeEmbedder()),
-        patch.object(
-            rag_app,
-            "_cached_ollama_status",
-            return_value=OllamaStatus(running=False, models=[]),
-        ),
-    ):
+    with _isolated_apptest_env(data_dir=data_dir, profile_path=profile_path) as mocks:
         at = AppTest.from_file(str(ROOT_DIR / "app.py")).run(timeout=15)
 
     assert not at.exception
+    mocks.urlopen.assert_not_called()
+    mocks.check_status.assert_called_once()
+    mocks.embedder_cls.assert_called_once()
+    store = at.session_state["vector_store"]
+    assert store.data_dir == data_dir
+    assert isinstance(store.embedder, FakeEmbedder)
+    preset_boxes = [sb for sb in at.sidebar.selectbox if sb.label == "Performance preset"]
+    assert len(preset_boxes) == 1
+    assert "Custom GPU" in preset_boxes[0].options
+    assert preset_boxes[0].value == "custom_gpu"
+    assert preset_boxes[0].options[preset_boxes[0].index] == "Custom GPU"
     assert profile_path.read_bytes() == original_contents
