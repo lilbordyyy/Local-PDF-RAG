@@ -17,10 +17,10 @@
 
 ## Highlights
 
-- **100% Local & Private:** No cloud APIs or API keys — indexing, search, and chat run on your machine through Ollama.
+- **100% Local & Private:** No cloud APIs or API keys. Indexing, search, and chat run on your machine through Ollama.
 - **Exact Page Citations:** Every answer links back to `[filename, p. X]` using hybrid `BAAI/bge-small-en-v1.5`, Lucene BM25, and a CPU cross-encoder reranker.
 - **Tables, OCR & Vision:** Reads Markdown tables with `pymupdf4llm`, handles scanned pages via table-aware `RapidOCR`, and inspects diagrams/graphs with Ollama Vision on `4 GB+` presets.
-- **Version `2.0.1` Ready:** Works on Windows, Linux, and macOS with a multi-turn Streamlit chat UI and CLI.
+- **Version `2.0.2` Ready:** Works on Windows, Linux, and macOS with a multi-turn Streamlit chat UI and CLI.
 
 ## Quick Start
 
