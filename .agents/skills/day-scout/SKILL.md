@@ -20,4 +20,6 @@ Run a read-only Scout audit on this repository directly inside Antigravity.
    - Max 2 labels: 1 type label (`bug`, `enhancement`, `perf`, `documentation`, `chore`, `test`, `security`, or `audit`) + `proposal`.
    - Assignee: `lilbordyyy`.
    - Body sections: `**Problem:**`, `**Goal:**`, `**Done when:**`, and `**Scope/Constraints:**`.
+   - Always pass the issue body via `--body-file <temp-utf8-file>` (e.g. `$env:TEMP\scout-issue.md`, never inline `--body` with newlines on Windows PowerShell 5.1) and remove the temp file afterward.
+   - Verify each created issue body is non-truncated (`gh issue view <num> --json body`) before reporting.
 6. Report the created issue URLs and a 1-line summary for each.
