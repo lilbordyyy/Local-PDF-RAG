@@ -237,7 +237,10 @@ class HybridRetriever:
         if not enabled or self.reranker is None or len(candidates) <= 1:
             return candidates[:top_k]
         try:
-            scores = self.reranker.score(query, [item.chunk.text for item in candidates])
+            rerank_texts = [
+                f"{Path(item.chunk.source).stem}: {item.chunk.text}" for item in candidates
+            ]
+            scores = self.reranker.score(query, rerank_texts)
             if len(scores) != len(candidates):
                 raise ValueError("Reranker returned a different number of scores than candidates")
         except Exception as exc:

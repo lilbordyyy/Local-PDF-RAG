@@ -180,3 +180,28 @@ def test_retriever_matches_pdf_filename_terms(tmp_path: Path) -> None:
     hits = retriever.retrieve("November", top_k=2, mode="hybrid")
     assert hits
     assert hits[0].chunk.source == "November_2024_Results.pdf"
+
+
+def test_reranker_receives_filename_stem_without_mutating_chunk_text(tmp_path: Path) -> None:
+    class RecordingReranker:
+        def __init__(self) -> None:
+            self.seen_texts: list[str] = []
+
+        def score(self, query: str, texts: list[str]) -> list[float]:
+            self.seen_texts = list(texts)
+            return [10.0 if "November_2024_Results:" in text else 1.0 for text in texts]
+
+    doc_a = make_pdf(tmp_path / "November_2024_Results.pdf", ["Grade nine achieved."])
+    doc_b = make_pdf(tmp_path / "Mechanics_Notes.pdf", ["Force equals mass times acceleration."])
+    store = VectorStore(data_dir=tmp_path / "store", embedder=FakeEmbedder())
+    store.add_pdf(doc_a)
+    store.add_pdf(doc_b)
+    reranker = RecordingReranker()
+    retriever = HybridRetriever(store, reranker=reranker)
+
+    hits = retriever.retrieve("November results", top_k=2, mode="hybrid", use_reranker=True)
+    assert "November_2024_Results: Grade nine achieved." in reranker.seen_texts
+    assert "Mechanics_Notes: Force equals mass times acceleration." in reranker.seen_texts
+    assert hits[0].chunk.source == "November_2024_Results.pdf"
+    assert hits[0].chunk.text == "Grade nine achieved."
+    assert hits[0].score == 10.0
