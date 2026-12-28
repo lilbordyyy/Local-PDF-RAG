@@ -205,3 +205,83 @@ def test_reranker_receives_filename_stem_without_mutating_chunk_text(tmp_path: P
     assert hits[0].chunk.source == "November_2024_Results.pdf"
     assert hits[0].chunk.text == "Grade nine achieved."
     assert hits[0].score == 10.0
+
+
+def test_cross_encoder_reranker_loads_cached_model_locally_first() -> None:
+    import sys
+    from types import SimpleNamespace
+    from unittest.mock import MagicMock, patch
+
+    from local_pdf_rag.retriever import CrossEncoderReranker
+
+    fake_model = object()
+    mock_ce = MagicMock(return_value=fake_model)
+    reranker = CrossEncoderReranker()
+
+    with patch.dict(sys.modules, {"sentence_transformers": SimpleNamespace(CrossEncoder=mock_ce)}):
+        first = reranker._get_model()
+        second = reranker._get_model()
+
+    assert first is fake_model
+    assert second is fake_model
+    mock_ce.assert_called_once_with(
+        "cross-encoder/ms-marco-MiniLM-L-6-v2",
+        device="cpu",
+        max_length=256,
+        local_files_only=True,
+    )
+
+
+def test_cross_encoder_reranker_falls_back_on_cache_miss() -> None:
+    import sys
+    from types import SimpleNamespace
+    from unittest.mock import MagicMock, call, patch
+
+    from local_pdf_rag.retriever import CrossEncoderReranker
+
+    fake_model = object()
+    mock_ce = MagicMock(side_effect=[OSError("not in local cache"), fake_model])
+    reranker = CrossEncoderReranker(max_length=256)
+
+    with patch.dict(sys.modules, {"sentence_transformers": SimpleNamespace(CrossEncoder=mock_ce)}):
+        loaded = reranker._get_model()
+
+    assert loaded is fake_model
+    assert mock_ce.call_args_list == [
+        call(
+            "cross-encoder/ms-marco-MiniLM-L-6-v2",
+            device="cpu",
+            max_length=256,
+            local_files_only=True,
+        ),
+        call(
+            "cross-encoder/ms-marco-MiniLM-L-6-v2",
+            device="cpu",
+            max_length=256,
+            local_files_only=False,
+        ),
+    ]
+
+
+def test_cross_encoder_reranker_does_not_fallback_on_non_os_error() -> None:
+    import sys
+    from types import SimpleNamespace
+    from unittest.mock import MagicMock, patch
+
+    from local_pdf_rag.retriever import CrossEncoderReranker
+
+    mock_ce = MagicMock(side_effect=RuntimeError("unexpected init failure"))
+    reranker = CrossEncoderReranker()
+
+    with (
+        patch.dict(sys.modules, {"sentence_transformers": SimpleNamespace(CrossEncoder=mock_ce)}),
+        pytest.raises(RuntimeError, match="unexpected init failure"),
+    ):
+        reranker._get_model()
+
+    mock_ce.assert_called_once_with(
+        "cross-encoder/ms-marco-MiniLM-L-6-v2",
+        device="cpu",
+        max_length=256,
+        local_files_only=True,
+    )

@@ -497,3 +497,74 @@ def test_non_batch_manifest_failure_cleans_staged_files(tmp_path: Path) -> None:
     assert list((data_dir / "files").glob("*.pdf")) == []
 
 
+def test_sentence_transformer_embedder_loads_cached_model_locally_first() -> None:
+    import sys
+    from types import SimpleNamespace
+    from unittest.mock import MagicMock, patch
+
+    from local_pdf_rag.store import SentenceTransformerEmbedder
+
+    fake_model = object()
+    mock_st = MagicMock(return_value=fake_model)
+    embedder = SentenceTransformerEmbedder()
+
+    fake_module = SimpleNamespace(SentenceTransformer=mock_st)
+    with patch.dict(sys.modules, {"sentence_transformers": fake_module}):
+        first = embedder._get_model()
+        second = embedder._get_model()
+
+    assert first is fake_model
+    assert second is fake_model
+    mock_st.assert_called_once_with(
+        "BAAI/bge-small-en-v1.5",
+        device="cpu",
+        local_files_only=True,
+    )
+
+
+def test_sentence_transformer_embedder_falls_back_on_cache_miss() -> None:
+    import sys
+    from types import SimpleNamespace
+    from unittest.mock import MagicMock, call, patch
+
+    from local_pdf_rag.store import SentenceTransformerEmbedder
+
+    fake_model = object()
+    mock_st = MagicMock(side_effect=[OSError("not in local cache"), fake_model])
+    embedder = SentenceTransformerEmbedder(model_name="BAAI/bge-small-en-v1.5", device="cpu")
+
+    fake_module = SimpleNamespace(SentenceTransformer=mock_st)
+    with patch.dict(sys.modules, {"sentence_transformers": fake_module}):
+        loaded = embedder._get_model()
+
+    assert loaded is fake_model
+    assert mock_st.call_args_list == [
+        call("BAAI/bge-small-en-v1.5", device="cpu", local_files_only=True),
+        call("BAAI/bge-small-en-v1.5", device="cpu", local_files_only=False),
+    ]
+
+
+def test_sentence_transformer_embedder_does_not_fallback_on_non_os_error() -> None:
+    import sys
+    from types import SimpleNamespace
+    from unittest.mock import MagicMock, patch
+
+    from local_pdf_rag.store import SentenceTransformerEmbedder
+
+    mock_st = MagicMock(side_effect=RuntimeError("unexpected init failure"))
+    embedder = SentenceTransformerEmbedder()
+
+    fake_module = SimpleNamespace(SentenceTransformer=mock_st)
+    with (
+        patch.dict(sys.modules, {"sentence_transformers": fake_module}),
+        pytest.raises(RuntimeError, match="unexpected init failure"),
+    ):
+        embedder._get_model()
+
+    mock_st.assert_called_once_with(
+        "BAAI/bge-small-en-v1.5",
+        device="cpu",
+        local_files_only=True,
+    )
+
+

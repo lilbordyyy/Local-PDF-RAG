@@ -161,7 +161,18 @@ class SentenceTransformerEmbedder:
                 if self._model is None:
                     from sentence_transformers import SentenceTransformer
 
-                    self._model = SentenceTransformer(self.model_name, device=self.device)
+                    try:
+                        self._model = SentenceTransformer(
+                            self.model_name,
+                            device=self.device,
+                            local_files_only=True,
+                        )
+                    except OSError:
+                        self._model = SentenceTransformer(
+                            self.model_name,
+                            device=self.device,
+                            local_files_only=False,
+                        )
         return self._model
 
     def embed(self, texts: list[str]) -> np.ndarray:

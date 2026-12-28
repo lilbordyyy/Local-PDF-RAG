@@ -86,11 +86,20 @@ class CrossEncoderReranker:
                 if self._model is None:
                     from sentence_transformers import CrossEncoder
 
-                    self._model = CrossEncoder(
-                        self.model_name,
-                        device=self.device,
-                        max_length=self.max_length,
-                    )
+                    try:
+                        self._model = CrossEncoder(
+                            self.model_name,
+                            device=self.device,
+                            max_length=self.max_length,
+                            local_files_only=True,
+                        )
+                    except OSError:
+                        self._model = CrossEncoder(
+                            self.model_name,
+                            device=self.device,
+                            max_length=self.max_length,
+                            local_files_only=False,
+                        )
         return self._model
 
     def score(self, query: str, texts: list[str]) -> list[float]:
