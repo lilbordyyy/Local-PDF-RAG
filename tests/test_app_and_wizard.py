@@ -189,3 +189,91 @@ def test_app_preserves_custom_hardware_profile_with_apptest(tmp_path: Path) -> N
     assert preset_boxes[0].value == "custom_gpu"
     assert preset_boxes[0].options[preset_boxes[0].index] == "Custom GPU"
     assert profile_path.read_bytes() == original_contents
+
+
+def test_app_visual_citation_highlighter_preview_and_page_navigation(tmp_path: Path) -> None:
+    from conftest import FakeEmbedder, make_pdf
+    from streamlit.testing.v1 import AppTest
+
+    from local_pdf_rag.store import VectorStore
+
+    data_dir = tmp_path / "store"
+    profile_path = tmp_path / "hardware_profile.json"
+    # Use text-only minimum preset (vision=False) to verify preview works on all presets.
+    profile_path.write_text(json.dumps({"tier": "minimum"}), encoding="utf-8")
+
+    pdf_path = make_pdf(
+        tmp_path / "notes.pdf",
+        [
+            "Page one introduces kinematics.",
+            "Linear momentum equals mass times velocity in closed systems.",
+            "Page three discusses conservation of energy.",
+        ],
+    )
+    seed_store = VectorStore(data_dir=data_dir, embedder=FakeEmbedder())
+    seed_store.add_pdf(pdf_path, enable_ocr=False)
+
+    with _isolated_apptest_env(data_dir=data_dir, profile_path=profile_path):
+        at = AppTest.from_file(str(ROOT_DIR / "app.py"))
+        at.session_state["chat_history"] = [
+            {
+                "question": "What is linear momentum?",
+                "answer": "Linear momentum equals mass times velocity [notes.pdf, p. 2].",
+                "found": True,
+                "citations": ["notes.pdf, p. 2"],
+                "unverified_citations": [],
+                "used_vision": False,
+                "inspected_pages": [],
+                "sources": [
+                    {
+                        "source": "notes.pdf",
+                        "page": 2,
+                        "text": "Linear momentum equals mass times velocity in closed systems.",
+                        "thumb": None,
+                    }
+                ],
+            }
+        ]
+        at.run(timeout=15)
+        assert not at.exception
+        assert "active_page_preview" not in at.session_state
+        assert len(at.image) == 0
+
+        # Open highlighted preview on demand for cited page 2.
+        open_btn = at.button(key="preview_open::0::1")
+        open_btn.click().run(timeout=15)
+        assert not at.exception
+        preview_state = at.session_state["active_page_preview"]
+        assert preview_state["current_page"] == 2
+        assert all(not isinstance(val, bytes) for val in preview_state.values())
+        assert len(at.image) == 1
+        assert any("Highlighted" in cap.value and "p. 2" in cap.value for cap in at.caption)
+        assert any("Page 2 of 3" in md.value for md in at.markdown)
+        assert not at.button(key="preview_prev::0::1").disabled
+        assert not at.button(key="preview_next::0::1").disabled
+
+        # Navigate backward to p. 1 (lower bound disables Prev).
+        at.button(key="preview_prev::0::1").click().run(timeout=15)
+        assert not at.exception
+        assert at.session_state["active_page_preview"]["current_page"] == 1
+        assert any("Page 1 of 3" in md.value for md in at.markdown)
+        assert at.button(key="preview_prev::0::1").disabled
+        assert not at.button(key="preview_next::0::1").disabled
+
+        # Navigate forward to p. 2, then p. 3 (upper bound disables Next).
+        at.button(key="preview_next::0::1").click().run(timeout=15)
+        assert not at.exception
+        assert at.session_state["active_page_preview"]["current_page"] == 2
+
+        at.button(key="preview_next::0::1").click().run(timeout=15)
+        assert not at.exception
+        assert at.session_state["active_page_preview"]["current_page"] == 3
+        assert any("Page 3 of 3" in md.value for md in at.markdown)
+        assert not at.button(key="preview_prev::0::1").disabled
+        assert at.button(key="preview_next::0::1").disabled
+
+        # Close preview cleanly.
+        at.button(key="preview_close::0::1").click().run(timeout=15)
+        assert not at.exception
+        assert "active_page_preview" not in at.session_state
+        assert len(at.image) == 0

@@ -29,7 +29,13 @@ from local_pdf_rag.store import (
     SentenceTransformerEmbedder,
     VectorStore,
 )
-from local_pdf_rag.vision import PageImage, VisionMode, collect_page_images, should_use_vision
+from local_pdf_rag.vision import (
+    PageImage,
+    VisionMode,
+    collect_page_images,
+    render_store_page,
+    should_use_vision,
+)
 
 TIER_ORDER = ("minimum", "recommended", "best")
 
@@ -137,7 +143,141 @@ def _render_flash_messages() -> None:
             st.info(message)
 
 
-def _render_assistant_message(entry: dict) -> None:
+def _is_preview_active(turn_id: int, src_idx: int) -> bool:
+    active = st.session_state.get("active_page_preview")
+    return (
+        isinstance(active, dict)
+        and active.get("turn_id") == turn_id
+        and active.get("src_idx") == src_idx
+    )
+
+
+def _render_page_preview(
+    store: VectorStore,
+    source: str,
+    cited_page: int,
+    highlight_text: str,
+    turn_id: int,
+    src_idx: int,
+) -> None:
+    """Render an on-demand highlighted PDF page preview with bounded page navigation."""
+    active = st.session_state.get("active_page_preview")
+    current_page = (
+        int(active.get("current_page", cited_page))
+        if isinstance(active, dict)
+        else cited_page
+    )
+    if current_page < 1:
+        current_page = 1
+
+    try:
+        rendered = render_store_page(
+            store,
+            source,
+            current_page,
+            highlight_text=highlight_text if current_page == cited_page else None,
+        )
+    except IndexError:
+        try:
+            rendered = render_store_page(
+                store,
+                source,
+                1,
+                highlight_text=highlight_text if cited_page == 1 else None,
+            )
+            if isinstance(active, dict):
+                st.session_state["active_page_preview"] = {**active, "current_page": 1}
+        except (OSError, ValueError, IndexError, RuntimeError) as exc:
+            st.warning(f"Could not render page preview: {exc}")
+            if st.button("Close preview", key=f"preview_close::{turn_id}::{src_idx}"):
+                st.session_state.pop("active_page_preview", None)
+                st.rerun()
+            return
+    except (OSError, ValueError, RuntimeError) as exc:
+        st.warning(f"Could not render page preview: {exc}")
+        if st.button("Close preview", key=f"preview_close::{turn_id}::{src_idx}"):
+            st.session_state.pop("active_page_preview", None)
+            st.rerun()
+        return
+
+    if rendered is None:
+        st.info(f"Local PDF copy for `{source}` is not available for preview.")
+        if st.button("Close preview", key=f"preview_close::{turn_id}::{src_idx}"):
+            st.session_state.pop("active_page_preview", None)
+            st.rerun()
+        return
+
+    col_prev, col_info, col_next, col_close = st.columns([1.3, 2.2, 1.3, 1.0])
+    with col_prev:
+        prev_label = f"Prev (p. {rendered.page - 1})" if rendered.page > 1 else "Prev"
+        if st.button(
+            prev_label,
+            key=f"preview_prev::{turn_id}::{src_idx}",
+            disabled=rendered.page <= 1,
+            use_container_width=True,
+        ):
+            if isinstance(active, dict):
+                st.session_state["active_page_preview"] = {
+                    **active,
+                    "current_page": max(1, rendered.page - 1),
+                }
+            st.rerun()
+    with col_info:
+        if rendered.page == cited_page:
+            st.markdown(f"**Page {rendered.page} of {rendered.total_pages}**")
+        else:
+            st.markdown(
+                f"**Page {rendered.page} of {rendered.total_pages}** *(cited: p. {cited_page})*"
+            )
+    with col_next:
+        next_label = (
+            f"Next (p. {rendered.page + 1})"
+            if rendered.page < rendered.total_pages
+            else "Next"
+        )
+        if st.button(
+            next_label,
+            key=f"preview_next::{turn_id}::{src_idx}",
+            disabled=rendered.page >= rendered.total_pages,
+            use_container_width=True,
+        ):
+            if isinstance(active, dict):
+                st.session_state["active_page_preview"] = {
+                    **active,
+                    "current_page": min(rendered.total_pages, rendered.page + 1),
+                }
+            st.rerun()
+    with col_close:
+        if st.button(
+            "Close",
+            key=f"preview_close::{turn_id}::{src_idx}",
+            use_container_width=True,
+        ):
+            st.session_state.pop("active_page_preview", None)
+            st.rerun()
+
+    st.image(rendered.png_bytes, width=600)
+    if rendered.page == cited_page:
+        if rendered.match_count > 0:
+            st.caption(
+                f"Highlighted {rendered.match_count} matched passage(s) on p. {rendered.page}."
+            )
+        else:
+            st.caption(
+                f"Showing p. {rendered.page} (no selectable text match to highlight)."
+            )
+    else:
+        st.caption(
+            f"Viewing adjacent page p. {rendered.page} of {rendered.total_pages} "
+            f"(cited: p. {cited_page})."
+        )
+
+
+def _render_assistant_message(
+    entry: dict,
+    store: VectorStore | None = None,
+    turn_id: int = 0,
+) -> None:
     if entry.get("found", True):
         st.markdown(_sanitize_markdown_output(entry["answer"]))
         citations = entry.get("citations") or []
@@ -159,15 +299,46 @@ def _render_assistant_message(entry: dict) -> None:
 
     sources = entry.get("sources") or []
     if sources:
+        active = st.session_state.get("active_page_preview")
+        has_active_preview = isinstance(active, dict) and active.get("turn_id") == turn_id
         shown_thumbs: set[tuple[str, int]] = set()
-        with st.expander("View sources", expanded=False):
+        with st.expander("View sources", expanded=has_active_preview):
             for idx, src in enumerate(sources, start=1):
-                st.markdown(f"**{src['source']}, p. {src['page']}**")
-                key = (str(src["source"]), int(src["page"]))
+                source_name = str(src["source"])
+                cited_page = int(src["page"])
+                preview_open = store is not None and _is_preview_active(turn_id, idx)
+                col_title, col_action = st.columns([4, 1.5])
+                with col_title:
+                    st.markdown(f"**{source_name}, p. {cited_page}**")
+                with col_action:
+                    if store is not None and not preview_open:
+                        if st.button(
+                            "Inspect page",
+                            key=f"preview_open::{turn_id}::{idx}",
+                            use_container_width=True,
+                        ):
+                            st.session_state["active_page_preview"] = {
+                                "turn_id": turn_id,
+                                "src_idx": idx,
+                                "source": source_name,
+                                "cited_page": cited_page,
+                                "current_page": cited_page,
+                            }
+                            st.rerun()
+                key = (source_name, cited_page)
                 thumb = src.get("thumb")
-                if thumb is not None and key not in shown_thumbs:
+                if not preview_open and thumb is not None and key not in shown_thumbs:
                     st.image(thumb, width=420)
                     shown_thumbs.add(key)
+                if preview_open and store is not None:
+                    _render_page_preview(
+                        store=store,
+                        source=source_name,
+                        cited_page=cited_page,
+                        highlight_text=str(src.get("text", "")),
+                        turn_id=turn_id,
+                        src_idx=idx,
+                    )
                 st.caption(src["text"])
                 if idx < len(sources):
                     st.divider()
@@ -250,6 +421,12 @@ def main() -> None:
                 with col_del:
                     if st.button("×", key=f"del::{source}", help=f"Remove {source}"):
                         if store.delete_pdf(source):
+                            active_preview = st.session_state.get("active_page_preview")
+                            if (
+                                isinstance(active_preview, dict)
+                                and active_preview.get("source") == source
+                            ):
+                                st.session_state.pop("active_page_preview", None)
                             _set_flash("info", f"Removed `{source}`.")
                         st.rerun()
 
@@ -348,6 +525,7 @@ def main() -> None:
             st.divider()
             if st.button("Clear chat", use_container_width=True):
                 st.session_state["chat_history"] = []
+                st.session_state.pop("active_page_preview", None)
                 st.rerun()
 
     # Minimal main view
@@ -443,11 +621,11 @@ def main() -> None:
     if not entries and not chat_history:
         st.info("Add a PDF on the left to get started.")
 
-    for turn in chat_history:
+    for turn_idx, turn in enumerate(chat_history):
         with st.chat_message("user"):
             st.markdown(turn["question"])
         with st.chat_message("assistant"):
-            _render_assistant_message(turn)
+            _render_assistant_message(turn, store=store, turn_id=turn_idx)
 
     question = st.chat_input("Ask anything from your notes...")
     if question and question.strip():
@@ -533,7 +711,7 @@ def main() -> None:
                         for item in results
                     ],
                 }
-                _render_assistant_message(turn_record)
+                _render_assistant_message(turn_record, store=store, turn_id=len(chat_history))
                 chat_history.append(turn_record)
                 # Keep raw PNG bytes bounded to the last 4 turns in session state.
                 if len(chat_history) > 4:
