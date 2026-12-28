@@ -131,6 +131,47 @@ def test_chunk_text_repeats_markdown_table_header_on_split() -> None:
     assert all("| Subject | Date |" in chunk for chunk in chunks)
 
 
+def test_chunk_text_keeps_table_headers_and_rows_intact_on_wide_table() -> None:
+    header = "| Subject | Details | Date |\n| --- | --- | --- |"
+    rows = [
+        f"| Physics Unit {i:02d} | Extended calculation notes and syllabus review | 09/10/2025 |"
+        for i in range(1, 31)
+    ]
+    table = "\n".join([header, *rows])
+
+    chunks = chunk_text(table, chunk_size=900, overlap=120)
+
+    assert len(chunks) >= 3
+    for chunk in chunks:
+        assert len(chunk) <= 900
+        assert chunk.startswith(header + "\n")
+        assert all(line.startswith("|") for line in chunk.splitlines())
+    joined = "\n".join(chunks)
+    for row in rows:
+        assert row in joined
+
+
+def test_chunk_text_keeps_table_header_when_row_exceeds_overlap() -> None:
+    header = "| Subject | Details | Date |\n| --- | --- | --- |"
+    detail = "Extended syllabus notes covering waves, optics, electricity, and mechanics"
+    rows = [
+        f"| Course Unit {i:02d} | {detail} with worked example {i:02d} for exam prep | 15/10/2025 |"
+        for i in range(1, 15)
+    ]
+    table = "\n".join([header, *rows])
+
+    chunks = chunk_text(table, chunk_size=900, overlap=120)
+
+    assert len(chunks) >= 2
+    for chunk in chunks:
+        assert len(chunk) <= 900
+        assert chunk.startswith(header + "\n")
+        assert all(line.startswith("|") for line in chunk.splitlines())
+    joined = "\n".join(chunks)
+    for row in rows:
+        assert row in joined
+
+
 def test_extract_pages_skips_pymupdf4llm_for_scanned_pages(tmp_path: Path) -> None:
     from unittest.mock import patch
 

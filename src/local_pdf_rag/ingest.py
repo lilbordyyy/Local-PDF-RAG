@@ -265,19 +265,20 @@ def chunk_text(
                 end = split_at
 
         body = cleaned[start:end].strip()
+        last_line_is_table = False
         if body:
             piece = (prefix + body) if prefix else body
             chunks.append(piece)
+            last_line = next(
+                (line for line in reversed(body.splitlines()) if line.strip()),
+                "",
+            )
+            last_line_is_table = last_line.startswith("|")
             found_header = _extract_table_header(piece)
             if found_header:
                 active_header = found_header
-            else:
-                last_line = next(
-                    (line for line in reversed(body.splitlines()) if line.strip()),
-                    "",
-                )
-                if not last_line.startswith("|"):
-                    active_header = None
+            elif not last_line_is_table:
+                active_header = None
 
         if end >= length:
             break
@@ -286,7 +287,20 @@ def chunk_text(
             next_start = min(end, max(end - overlap, start + min_step))
         else:
             next_start = max(start + 1, end - overlap)
-        if (
+        if active_header and last_line_is_table and next_start < length:
+            # Keep table-continuation overlaps aligned to full row boundaries.
+            if cleaned[next_start - 1] != "\n":
+                nl_break = cleaned.find("\n", next_start, min(end + 1, length))
+                if nl_break != -1 and nl_break + 1 < length:
+                    next_start = nl_break + 1
+                elif (
+                    cleaned[next_start] not in " \n"
+                    and cleaned[next_start - 1] not in " \n"
+                ):
+                    sp_break = cleaned.find(" ", next_start, end)
+                    if sp_break != -1 and sp_break + 1 < length:
+                        next_start = sp_break + 1
+        elif (
             next_start < length
             and cleaned[next_start] not in " \n"
             and cleaned[next_start - 1] not in " \n"
