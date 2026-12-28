@@ -519,3 +519,67 @@ def test_streaming_raises_on_error_and_truncated_stream() -> None:
             model="qwen2.5:1.5b",
             on_token=lambda _t: None,
         )
+
+
+def test_qwen_vl_reserves_larger_image_token_budget() -> None:
+    from local_pdf_rag.llm import _DEFAULT_IMAGE_TOKENS, _QWEN_VL_IMAGE_TOKENS
+
+    client = OllamaClient()
+    results = [
+        SearchResult(
+            chunk=Chunk(
+                chunk_id=f"doc.pdf::p{i}::c0",
+                source="doc.pdf",
+                page=i,
+                text=f"Chunk {i:02d} " + ("x" * 900),
+            ),
+            score=0.9 - (i * 0.01),
+        )
+        for i in range(1, 13)
+    ]
+    mock_reply = {"message": {"role": "assistant", "content": "Answer [doc.pdf, p. 1]."}}
+
+    captured: list[dict] = []
+
+    def fake_urlopen(request, timeout):
+        captured.append(json.loads(request.data.decode("utf-8")))
+        return _mock_http_response(mock_reply)
+
+    with patch.object(client, "_urlopen", side_effect=fake_urlopen):
+        # 2 images on qwen2.5vl:7b with num_ctx=8192 leaves room for ~9 chunks, not all 12.
+        client.answer(
+            question="Compare pages",
+            results=results,
+            model="qwen2.5vl:7b",
+            num_ctx=8192,
+            images=["aW1nMQ==", "aW1nMg=="],
+        )
+        # 2 images on qwen2.5vl:7b with num_ctx=4096 clamps excerpts down to the 600-char floor.
+        client.answer(
+            question="Compare pages",
+            results=results,
+            model="qwen2.5vl:7b",
+            num_ctx=4096,
+            images=["aW1nMQ==", "aW1nMg=="],
+        )
+        # gemma3:4b retains the default 900 tokens/image budget.
+        client.answer(
+            question="Compare pages",
+            results=results,
+            model="gemma3:4b",
+            num_ctx=4096,
+            images=["aW1nMQ==", "aW1nMg=="],
+        )
+
+    assert _QWEN_VL_IMAGE_TOKENS >= 2116
+    assert _DEFAULT_IMAGE_TOKENS == 900
+
+    prompt_qwen_8k = captured[0]["messages"][1]["content"]
+    prompt_qwen_4k = captured[1]["messages"][1]["content"]
+    prompt_gemma_4k = captured[2]["messages"][1]["content"]
+
+    assert captured[0]["options"]["num_ctx"] == 8192
+    assert prompt_qwen_8k.count("<excerpt ") < 12
+    assert prompt_qwen_8k.count("<excerpt ") >= 6
+    assert prompt_qwen_4k.count("<excerpt ") == 1
+    assert prompt_gemma_4k.count("<excerpt ") > prompt_qwen_4k.count("<excerpt ")

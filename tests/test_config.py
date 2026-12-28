@@ -19,7 +19,7 @@ def test_load_profiles_contains_three_tiers() -> None:
     assert profiles["recommended"].top_k == 5
     assert profiles["recommended"].vision is True
     assert profiles["best"].model == "qwen2.5vl:7b"
-    assert profiles["best"].num_ctx == 4096
+    assert profiles["best"].num_ctx == 8192
     assert profiles["best"].top_k == 6
     assert profiles["best"].vision is True
 

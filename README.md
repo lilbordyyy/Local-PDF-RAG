@@ -45,7 +45,7 @@ uv run streamlit run app.py --server.address 127.0.0.1
 | :--- | :--- | :--- | :--- | :--- | :--- | :--- |
 | Minimum | 2 GB VRAM GPU or 8 GB RAM (CPU-only) | `qwen2.5:1.5b` | No (text-only) | ~1.1 GB | `2048` | `3` |
 | Recommended | 4 GB VRAM GPU | `gemma3:4b` | Yes | ~3.3 GB | `4096` | `5` |
-| Best | 8 GB+ VRAM GPU | `qwen2.5vl:7b` | Yes | ~6.0 GB | `4096` | `6` |
+| Best | 8 GB+ VRAM GPU | `qwen2.5vl:7b` | Yes | ~6.0 GB | `8192` | `6` |
 
 ## Guides
 

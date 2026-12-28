@@ -63,6 +63,9 @@ CITATION_PATTERN = re.compile(
 )
 EXCERPT_TAG_PATTERN = re.compile(r"</?\s*excerpt", flags=re.IGNORECASE)
 LOOPBACK_HOSTS = {"localhost", "127.0.0.1", "::1"}
+_DEFAULT_IMAGE_TOKENS = 900
+# Qwen2.5-VL uses 1 token per 28x28 pixels; worst-case 1280x1280 page = 46*46 = 2116 (+ wrapper).
+_QWEN_VL_IMAGE_TOKENS = 2120
 VISUAL_LIMIT_MARKERS = (
     "only reads extracted text",
     "cannot inspect figures",
@@ -270,6 +273,14 @@ def _is_not_found(text: str) -> bool:
         )
         return any(phrase in lowered for phrase in phrases)
     return False
+
+
+def _estimate_image_tokens(model: str) -> int:
+    """Return a conservative per-image visual token budget for the target Ollama model."""
+    lowered = model.lower()
+    if "qwen" in lowered and "vl" in lowered:
+        return _QWEN_VL_IMAGE_TOKENS
+    return _DEFAULT_IMAGE_TOKENS
 
 
 class OllamaClient:
@@ -485,7 +496,10 @@ class OllamaClient:
         history_tokens = len(_format_history(history)) // 3
         question_tokens = len(question) // 3 + 32
         image_count = len(images) if images else 0
-        reserved_tokens = 320 + 512 + history_tokens + question_tokens + (image_count * 900)
+        per_image_tokens = _estimate_image_tokens(model)
+        reserved_tokens = (
+            320 + 512 + history_tokens + question_tokens + (image_count * per_image_tokens)
+        )
         available_tokens = max(200, num_ctx - reserved_tokens)
         max_context_chars = max(600, available_tokens * 3)
         prompt = build_prompt(
