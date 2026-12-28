@@ -583,3 +583,140 @@ def test_qwen_vl_reserves_larger_image_token_budget() -> None:
     assert prompt_qwen_8k.count("<excerpt ") >= 6
     assert prompt_qwen_4k.count("<excerpt ") == 1
     assert prompt_gemma_4k.count("<excerpt ") > prompt_qwen_4k.count("<excerpt ")
+
+
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        (
+            "Both laws apply [Physics_Ch4.pdf, p. 2; Physics_Ch4.pdf, p. 5].",
+            ["Physics_Ch4.pdf, p. 2", "Physics_Ch4.pdf, p. 5"],
+        ),
+        (
+            "Compare sources [a.pdf, p. 2; b.pdf, p. 5].",
+            ["a.pdf, p. 2", "b.pdf, p. 5"],
+        ),
+        (
+            "Same source continuation [a.pdf, p. 2; p. 5].",
+            ["a.pdf, p. 2", "a.pdf, p. 5"],
+        ),
+        (
+            "Repeated page markers [Physics_Ch4.pdf, p. 2, p. 5].",
+            ["Physics_Ch4.pdf, p. 2", "Physics_Ch4.pdf, p. 5"],
+        ),
+        (
+            "Comma page list [Physics_Ch4.pdf, pp. 2, 5].",
+            ["Physics_Ch4.pdf, p. 2", "Physics_Ch4.pdf, p. 5"],
+        ),
+        (
+            "En-dash range [Physics_Ch4.pdf, pp. 2\u20134].",
+            ["Physics_Ch4.pdf, p. 2", "Physics_Ch4.pdf, p. 3", "Physics_Ch4.pdf, p. 4"],
+        ),
+        (
+            "Em-dash range [Physics_Ch4.pdf, pp. 2\u20144].",
+            ["Physics_Ch4.pdf, p. 2", "Physics_Ch4.pdf, p. 3", "Physics_Ch4.pdf, p. 4"],
+        ),
+        (
+            "Excessive en-dash range stays capped [Physics_Ch4.pdf, pp. 2\u201320].",
+            ["Physics_Ch4.pdf, p. 2"],
+        ),
+        (
+            "Page word labels [Physics_Ch4.pdf, page 2] and [Physics_Ch4.pdf, Pages 4\u20135].",
+            ["Physics_Ch4.pdf, p. 2", "Physics_Ch4.pdf, p. 4", "Physics_Ch4.pdf, p. 5"],
+        ),
+        (
+            "Mixed list [Physics_Ch4.pdf, pages 2, 4\u20135] and [[2025] Notes.pdf, pp. 2-3].",
+            [
+                "Physics_Ch4.pdf, p. 2",
+                "Physics_Ch4.pdf, p. 4",
+                "Physics_Ch4.pdf, p. 5",
+                "[2025] Notes.pdf, p. 2",
+                "[2025] Notes.pdf, p. 3",
+            ],
+        ),
+        (
+            "Interval [0, 1] and missing source [p. 2, p. 5] before [stats.pdf, page 3].",
+            ["stats.pdf, p. 3"],
+        ),
+    ],
+)
+def test_extract_citations_handles_multi_citations_and_page_variants(
+    text: str,
+    expected: list[str],
+) -> None:
+    assert extract_citations(text) == expected
+
+
+def test_verify_citations_validates_expanded_variants() -> None:
+    from local_pdf_rag.llm import verify_citations
+
+    results = [
+        *_sample_results(),
+        SearchResult(
+            chunk=Chunk(
+                chunk_id="Physics_Ch4.pdf::p3::c0",
+                source="Physics_Ch4.pdf",
+                page=3,
+                text="Series resistance adds directly.",
+            ),
+            score=0.72,
+        ),
+        SearchResult(
+            chunk=Chunk(
+                chunk_id="Physics_Ch4.pdf::p4::c0",
+                source="Physics_Ch4.pdf",
+                page=4,
+                text="Parallel conductance adds directly.",
+            ),
+            score=0.70,
+        ),
+        SearchResult(
+            chunk=Chunk(
+                chunk_id="Chem_Ch1.pdf::p5::c0",
+                source="Chem_Ch1.pdf",
+                page=5,
+                text="Ideal gas law PV = nRT.",
+            ),
+            score=0.68,
+        ),
+    ]
+
+    cases = [
+        "[Physics_Ch4.pdf, p. 2; Chem_Ch1.pdf, p. 5]",
+        "[Physics_Ch4.pdf, p. 2, p. 5]",
+        "[Physics_Ch4.pdf, pp. 2, 5]",
+        "[Physics_Ch4.pdf, pp. 2\u20134]",
+        "[Physics_Ch4.pdf, pp. 2\u20144]",
+        "[Physics_Ch4.pdf, page 2]",
+        "[Physics_Ch4, pages 2, 5]",
+    ]
+    for snippet in cases:
+        extracted = extract_citations(snippet)
+        verified, unverified = verify_citations(extracted, results)
+        assert verified, f"Expected verified citations for {snippet}"
+        assert unverified == (), f"Unexpected unverified citations for {snippet}: {unverified}"
+
+
+@pytest.mark.parametrize(
+    "trailing",
+    [
+        "[Physics_Ch4.pdf, p. 2; Physics_Ch4.pdf, p. 5]",
+        "[Physics_Ch4.pdf, p. 2, p. 5]",
+        "[Physics_Ch4.pdf, pp. 2, 5]",
+        "[Physics_Ch4.pdf, pp. 2\u20134]",
+        "[Physics_Ch4.pdf, page 2]",
+    ],
+)
+def test_not_found_strips_multi_citation_and_page_variant_trailers(trailing: str) -> None:
+    client = OllamaClient()
+    mock_reply = {"response": f"{NOT_FOUND_MESSAGE} {trailing}"}
+    with patch.object(client, "_urlopen", return_value=_mock_http_response(mock_reply)):
+        result = client.answer(
+            question="Unrelated?",
+            results=_sample_results(),
+            model="qwen2.5:3b",
+        )
+    assert result.found is False
+    assert result.answer == NOT_FOUND_MESSAGE
+    assert result.citations == []
+    assert result.unverified_citations == ()

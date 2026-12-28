@@ -57,10 +57,36 @@ VISION_SYSTEM_PROMPT = (
     "with key facts or equations. Never write 'None' sections or empty headings."
 )
 
-# Handles bracketed filenames (e.g. [2025] Notes.pdf) without crossing unrelated ']' tokens.
-CITATION_PATTERN = re.compile(
-    r"\[((?:[^\[\]\n]|\[[^\[\]\n]*\])+?),\s*p(?:p)?\.\s*(\d+)(?:\s*-\s*(\d+))?\]"
+_PAGE_MARKER = r"(?:(?:p(?:p)?|pages?)\.\s*|pages?\s+)"
+_PAGE_RANGE_SEP = r"[-\u2013\u2014]"
+_PAGE_ITEM = rf"\d+(?:\s*{_PAGE_RANGE_SEP}\s*\d+)?"
+_PAGE_ITEM_SEP = r"(?:\s*,\s*(?:and\s+)?|\s+(?:and|&)\s+)"
+_PAGE_LIST = (
+    rf"(?>{_PAGE_MARKER}{_PAGE_ITEM}"
+    rf"(?:{_PAGE_ITEM_SEP}(?:{_PAGE_MARKER})?{_PAGE_ITEM})*)"
 )
+_CITATION_SOURCE = (
+    rf"(?!{_PAGE_MARKER}{_PAGE_ITEM}\s*,)"
+    r"(?:[^\s\[\];,\n]|\[[^\[\];\n]*\])(?:[^\[\];\n]|\[[^\[\];\n]*\])*?"
+)
+_CITATION_ENTRY = rf"{_CITATION_SOURCE},\s*{_PAGE_LIST}"
+_CITATION_CONTINUATION = rf"(?:{_PAGE_LIST}|{_CITATION_ENTRY})"
+
+# Handles bracketed filenames (e.g. [2025] Notes.pdf), semicolon-separated citations,
+# comma-separated page lists, repeated page markers, page/pages labels, and en/em-dash ranges.
+CITATION_PATTERN = re.compile(
+    rf"\[(\s*{_CITATION_ENTRY}(?:\s*;\s*{_CITATION_CONTINUATION})*\s*)\]",
+    flags=re.IGNORECASE,
+)
+_CITATION_ENTRY_PATTERN = re.compile(
+    rf"^\s*(?P<source>{_CITATION_SOURCE}),\s*(?P<pages>{_PAGE_LIST})\s*$",
+    flags=re.IGNORECASE,
+)
+_PAGE_LIST_ONLY_PATTERN = re.compile(
+    rf"^\s*(?P<pages>{_PAGE_LIST})\s*$",
+    flags=re.IGNORECASE,
+)
+_PAGE_ITEM_PATTERN = re.compile(rf"(\d+)(?:\s*{_PAGE_RANGE_SEP}\s*(\d+))?")
 EXCERPT_TAG_PATTERN = re.compile(r"</?\s*excerpt", flags=re.IGNORECASE)
 LOOPBACK_HOSTS = {"localhost", "127.0.0.1", "::1"}
 _DEFAULT_IMAGE_TOKENS = 900
@@ -102,8 +128,13 @@ class AnswerResult:
 
 
 def normalize_citation(citation: str) -> str:
-    """Normalize '[file.pdf, p.3]' and '[file.pdf, p. 3]' to 'file.pdf, p. 3'."""
-    return re.sub(r",\s*p(?:p)?\.\s*", ", p. ", citation).strip()
+    """Normalize '[file.pdf, p.3]' and '[file.pdf, page 3]' to 'file.pdf, p. 3'."""
+    return re.sub(
+        r",\s*(?:(?:p(?:p)?|pages?)\.\s*|pages?\s+)",
+        ", p. ",
+        citation,
+        flags=re.IGNORECASE,
+    ).strip()
 
 
 def _sanitize_source_attr(source: str) -> str:
@@ -184,27 +215,50 @@ def build_prompt(
     )
 
 
+def _expand_page_items(pages_spec: str) -> list[int]:
+    """Expand page numbers and short ranges (<= 10 page span) from a page specification."""
+    pages: list[int] = []
+    for start_str, end_str in _PAGE_ITEM_PATTERN.findall(pages_spec):
+        start_page = int(start_str)
+        if end_str:
+            end_page = int(end_str)
+            if start_page <= end_page and (end_page - start_page) <= 10:
+                pages.extend(range(start_page, end_page + 1))
+            else:
+                pages.append(start_page)
+        else:
+            pages.append(start_page)
+    return pages
+
+
 def extract_citations(text: str) -> list[str]:
     """Extract unique normalized inline [filename, p. X] citations (expanding short ranges)."""
     seen: set[str] = set()
     citations: list[str] = []
-    for source, start_str, end_str in CITATION_PATTERN.findall(text):
-        clean_source = source.strip()
-        start_page = int(start_str)
-        if end_str:
-            end_page = int(end_str)
-            pages = (
-                range(start_page, end_page + 1)
-                if start_page <= end_page and (end_page - start_page) <= 10
-                else (start_page,)
-            )
-        else:
-            pages = (start_page,)
-        for page in pages:
-            normalized = normalize_citation(f"{clean_source}, p. {page}")
-            if normalized not in seen:
-                seen.add(normalized)
-                citations.append(normalized)
+    for group in CITATION_PATTERN.findall(text):
+        last_source: str | None = None
+        for segment in group.split(";"):
+            clean_source: str | None = None
+            pages_spec: str | None = None
+            if last_source is not None:
+                cont_match = _PAGE_LIST_ONLY_PATTERN.match(segment)
+                if cont_match is not None:
+                    clean_source = last_source
+                    pages_spec = cont_match.group("pages")
+            if pages_spec is None:
+                entry_match = _CITATION_ENTRY_PATTERN.match(segment)
+                if entry_match is None:
+                    continue
+                clean_source = entry_match.group("source").strip()
+                pages_spec = entry_match.group("pages")
+                last_source = clean_source
+            if not clean_source:
+                continue
+            for page in _expand_page_items(pages_spec):
+                normalized = normalize_citation(f"{clean_source}, p. {page}")
+                if normalized not in seen:
+                    seen.add(normalized)
+                    citations.append(normalized)
     return citations
 
 
@@ -257,7 +311,7 @@ def _is_not_found(text: str) -> bool:
     lowered = stripped.lower()
     target = NOT_FOUND_MESSAGE.lower().rstrip(".")
     without_citations = CITATION_PATTERN.sub("", stripped).strip()
-    if without_citations.lower().rstrip(".") == target:
+    if without_citations.lower().rstrip(". ") == target:
         return True
     if extract_citations(stripped):
         return False
