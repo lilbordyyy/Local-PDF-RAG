@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import sys
 from collections.abc import Sequence
 from pathlib import Path
 
@@ -86,6 +87,16 @@ def _build_parser() -> argparse.ArgumentParser:
         help=f"Storage directory (default: {default_data}).",
     )
 
+    mcp_parser = subparsers.add_parser(
+        "mcp",
+        help="Start the local read-only stdio MCP server (requires `uv sync --extra mcp`).",
+    )
+    mcp_parser.add_argument(
+        "--data-dir",
+        default=default_data,
+        help=f"Storage directory (default: {default_data}).",
+    )
+
     return parser
 
 
@@ -93,6 +104,16 @@ def main(argv: Sequence[str] | None = None) -> int:
     """CLI entry point."""
     parser = _build_parser()
     args = parser.parse_args(argv)
+    if args.command == "mcp":
+        from local_pdf_rag.mcp_server import MissingMcpDependencyError, run_mcp_server
+
+        try:
+            run_mcp_server(data_dir=args.data_dir)
+        except (MissingMcpDependencyError, EmbeddingModelMismatchError) as exc:
+            print(f"Error: {exc}", file=sys.stderr)
+            return 1
+        return 0
+
     try:
         store = VectorStore(data_dir=args.data_dir)
     except EmbeddingModelMismatchError as exc:

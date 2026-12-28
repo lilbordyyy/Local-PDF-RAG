@@ -143,6 +143,53 @@ uv run local-pdf-rag delete Physics_Ch4.pdf
 </details>
 
 <details>
+<summary><strong>Local MCP Server (Optional)</strong></summary>
+
+Expose your indexed PDF library to local MCP clients (Claude Desktop, Cursor, VS Code, or Antigravity) over stdio with no network sockets.
+
+Install the optional `mcp` extra:
+
+```powershell
+uv sync --extra mcp
+```
+
+Run the read-only stdio server against your library folder:
+
+```powershell
+uv run --no-sync local-pdf-rag mcp --data-dir ./data
+```
+
+Available read-only tools:
+
+- `list_pdfs` — list indexed PDFs with page and chunk counts.
+- `search_pdfs` — run hybrid (BM25 + FAISS) or semantic search with optional reranking and `[filename, p. X]` citations.
+- `read_pdf_page` — read extracted text for a 1-indexed PDF page and optionally attach a rendered PNG image (`include_image: true`) for diagrams and tables.
+
+Sample MCP client configuration:
+
+```json
+{
+  "mcpServers": {
+    "local-pdf-rag": {
+      "command": "uv",
+      "args": [
+        "--directory",
+        "/path/to/Local-PDF-RAG",
+        "run",
+        "--no-sync",
+        "local-pdf-rag",
+        "mcp",
+        "--data-dir",
+        "/path/to/Local-PDF-RAG/data"
+      ]
+    }
+  }
+}
+```
+
+</details>
+
+<details>
 <summary><strong>Smoke Benchmark</strong></summary>
 
 Run the evaluation harness yourself:
