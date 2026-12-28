@@ -61,7 +61,8 @@ class Chunk:
 
 def _page_needs_layout_markdown(page: pymupdf.Page) -> bool:
     """Return True when a page has drawings, tables, or side-by-side text columns."""
-    if len(page.get_drawings()) >= 4:
+    drawings = page.get_drawings()
+    if len(drawings) >= 4 or sum(len(d.get("items", ())) for d in drawings) >= 4:
         return True
 
     text_blocks = [
@@ -121,6 +122,7 @@ def extract_pages(
         # Fast pre-scan: route sparse/scanned pages to OCR, plain single-column
         # prose directly to quick_text, and layout-heavy pages to pymupdf4llm.
         layout_pages: list[int] = []
+        fallback_text: dict[int, str] = {}
         for z_idx in zero_based_pages:
             page_num = z_idx + 1
             page = doc[z_idx]
@@ -128,6 +130,7 @@ def extract_pages(
             if len(quick_text) >= min_text_chars:
                 if _page_needs_layout_markdown(page):
                     layout_pages.append(z_idx)
+                    fallback_text[page_num] = quick_text
                 else:
                     page_map[page_num] = quick_text
             else:
@@ -170,6 +173,11 @@ def extract_pages(
                     page_map[page_num] = normalized
                 if len(normalized) < min_text_chars:
                     ocr_candidates.append(page_num)
+
+            for z_idx in layout_pages:
+                page_num = z_idx + 1
+                if page_num not in page_map and fallback_text.get(page_num):
+                    page_map[page_num] = fallback_text[page_num]
 
         # Ensure any selected page missing from both maps still gets OCR'd.
         seen_pages = set(page_map) | set(ocr_candidates)
@@ -263,6 +271,13 @@ def chunk_text(
             found_header = _extract_table_header(piece)
             if found_header:
                 active_header = found_header
+            else:
+                last_line = next(
+                    (line for line in reversed(body.splitlines()) if line.strip()),
+                    "",
+                )
+                if not last_line.startswith("|"):
+                    active_header = None
 
         if end >= length:
             break

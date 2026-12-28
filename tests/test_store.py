@@ -385,3 +385,115 @@ def test_filtered_search_unknown_source_skips_embedding(tmp_path: Path) -> None:
     mock_embed.assert_not_called()
 
 
+def test_corrupt_faiss_index_is_rebuilt_during_add_and_delete_without_deadlock(
+    tmp_path: Path,
+) -> None:
+    import threading
+
+    first = make_pdf(tmp_path / "first.pdf", ["First document about momentum."])
+    second = make_pdf(tmp_path / "second.pdf", ["Second document about acceleration."])
+    data_dir = tmp_path / "store"
+    store = VectorStore(data_dir=data_dir, embedder=FakeEmbedder())
+    store.add_pdf(first)
+    (data_dir / "index" / "faiss.index").write_bytes(b"corrupt")
+
+    errors: list[BaseException] = []
+
+    def mutate_store() -> None:
+        try:
+            assert store.add_pdf(second) == 1
+            assert store.delete_pdf("first.pdf")
+        except BaseException as exc:
+            errors.append(exc)
+
+    worker = threading.Thread(target=mutate_store, daemon=True)
+    worker.start()
+    worker.join(timeout=5)
+
+    assert not worker.is_alive(), "store mutation deadlocked while rebuilding a corrupt index"
+    assert errors == []
+    reloaded = VectorStore(data_dir=data_dir, embedder=FakeEmbedder())
+    assert [entry["source"] for entry in reloaded.list_pdfs()] == ["second.pdf"]
+    assert reloaded.search("acceleration", top_k=1)[0].chunk.source == "second.pdf"
+
+
+def test_append_persist_failure_recovers_index_and_raises_cleanly(tmp_path: Path) -> None:
+    from unittest.mock import patch
+
+    first = make_pdf(tmp_path / "first.pdf", ["First document about momentum."])
+    second = make_pdf(tmp_path / "second.pdf", ["Second document about acceleration."])
+    data_dir = tmp_path / "store"
+    store = VectorStore(data_dir=data_dir, embedder=FakeEmbedder())
+    store.add_pdf(first)
+    persist_index = store._persist_index
+    fail_once = True
+
+    def fail_after_corrupting_index(index, chunks) -> None:
+        nonlocal fail_once
+        if fail_once:
+            fail_once = False
+            store.faiss_index_path.write_bytes(b"corrupt after overwrite")
+            raise RuntimeError("persist failure")
+        persist_index(index, chunks)
+
+    with patch.object(store, "_persist_index", side_effect=fail_after_corrupting_index):
+        with pytest.raises(RuntimeError, match="persist failure"):
+            store.add_pdf(second)
+
+    assert [entry["source"] for entry in store.list_pdfs()] == ["first.pdf"]
+    reloaded = VectorStore(data_dir=data_dir, embedder=FakeEmbedder())
+    assert [entry["source"] for entry in reloaded.list_pdfs()] == ["first.pdf"]
+    assert reloaded.search("momentum", top_k=1)[0].chunk.source == "first.pdf"
+    assert not list((data_dir / "library").glob("second_*.json"))
+    assert not list((data_dir / "files").glob("second_*.pdf"))
+
+
+def test_repeated_source_in_batch_leaves_no_staged_file_orphans(tmp_path: Path) -> None:
+    pdf_path = make_pdf(tmp_path / "notes.pdf", ["Notes about conservation of energy."])
+    data_dir = tmp_path / "store"
+    store = VectorStore(data_dir=data_dir, embedder=FakeEmbedder())
+
+    with store.batch():
+        store.add_pdf(pdf_path)
+        store.add_pdf(pdf_path)
+
+    active_ids = set(store._manifest.values())
+    assert len(active_ids) == 1
+    assert {
+        path.stem for path in (data_dir / "library").glob("*.json") if path.name != "manifest.json"
+    } == active_ids
+    assert {path.stem for path in (data_dir / "library").glob("*.npy")} == active_ids
+    assert {path.stem for path in (data_dir / "files").glob("*.pdf")} == active_ids
+
+    with pytest.raises(RuntimeError, match="rollback"):
+        with store.batch():
+            store.add_pdf(pdf_path)
+            store.add_pdf(pdf_path)
+            raise RuntimeError("rollback")
+
+    active_ids = set(store._manifest.values())
+    assert {
+        path.stem for path in (data_dir / "library").glob("*.json") if path.name != "manifest.json"
+    } == active_ids
+    assert {path.stem for path in (data_dir / "library").glob("*.npy")} == active_ids
+    assert {path.stem for path in (data_dir / "files").glob("*.pdf")} == active_ids
+
+
+def test_non_batch_manifest_failure_cleans_staged_files(tmp_path: Path) -> None:
+    from unittest.mock import patch
+
+    pdf_path = make_pdf(tmp_path / "notes.pdf", ["Notes about conservation of energy."])
+    data_dir = tmp_path / "store"
+    store = VectorStore(data_dir=data_dir, embedder=FakeEmbedder())
+
+    with (
+        patch.object(store, "_commit_manifest", side_effect=RuntimeError("manifest failure")),
+        pytest.raises(RuntimeError, match="manifest failure"),
+    ):
+        store.add_pdf(pdf_path)
+
+    assert list((data_dir / "library").glob("*.json")) == []
+    assert list((data_dir / "library").glob("*.npy")) == []
+    assert list((data_dir / "files").glob("*.pdf")) == []
+
+

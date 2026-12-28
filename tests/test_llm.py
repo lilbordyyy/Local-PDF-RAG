@@ -43,7 +43,7 @@ def _sample_results() -> list[SearchResult]:
     ]
 
 
-def _mock_http_response(payload: dict) -> MagicMock:
+def _mock_http_response(payload: object) -> MagicMock:
     response = MagicMock()
     response.read.return_value = json.dumps(payload).encode("utf-8")
     response.__enter__.return_value = response
@@ -158,6 +158,27 @@ def test_generate_raises_ollama_error_on_unreachable_server() -> None:
         pytest.raises(OllamaError),
     ):
         client.generate(prompt="hello", model="qwen2.5:3b")
+
+
+@pytest.mark.parametrize("method_name", ["generate", "chat"])
+@pytest.mark.parametrize(
+    ("payload", "message"),
+    [
+        ({"error": "model not found"}, "Ollama error: model not found"),
+        ([], "Unexpected Ollama JSON response."),
+    ],
+)
+def test_non_streaming_requests_reject_error_and_non_object_json(
+    method_name: str,
+    payload: object,
+    message: str,
+) -> None:
+    client = OllamaClient()
+    with (
+        patch.object(client, "_urlopen", return_value=_mock_http_response(payload)),
+        pytest.raises(OllamaError, match=message),
+    ):
+        getattr(client, method_name)(prompt="hello", model="qwen2.5:3b")
 
 
 def test_answer_separates_verified_and_unverified_citations() -> None:

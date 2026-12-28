@@ -8,7 +8,7 @@ from unittest.mock import patch
 from conftest import FakeEmbedder, make_pdf
 
 from local_pdf_rag import cli
-from local_pdf_rag.store import VectorStore
+from local_pdf_rag.store import EmbeddingModelMismatchError, VectorStore
 
 
 def test_cli_index_list_query_delete(tmp_path: Path, capsys) -> None:
@@ -85,3 +85,13 @@ def test_cli_missing_pdf(tmp_path: Path, capsys) -> None:
 
     assert cli.main(["delete", missing.name, "--data-dir", data_dir]) == 1
     assert capsys.readouterr().out.strip() == f"PDF not found in library: {missing.name}"
+
+
+def test_cli_handles_embedding_model_mismatch_without_traceback(capsys) -> None:
+    def raise_mismatch(**_kwargs):
+        raise EmbeddingModelMismatchError("models differ")
+
+    with patch.object(cli, "VectorStore", side_effect=raise_mismatch):
+        assert cli.main(["list"]) == 1
+
+    assert capsys.readouterr().out.strip() == "Error: models differ"

@@ -44,6 +44,7 @@ def evaluate_retrieval(
     store: VectorStore,
     dataset: list[dict[str, Any]],
     mode: RetrievalMode = "semantic",
+    rerank: bool = False,
 ) -> dict[str, Any]:
     """Compute Recall@1, Recall@3, Recall@5, and average CPU retrieval latency (ms)."""
     if not dataset:
@@ -57,9 +58,11 @@ def evaluate_retrieval(
             "per_question": [],
         }
 
-    retriever = HybridRetriever(store)
+    retriever = HybridRetriever(store, reranker=CrossEncoderReranker() if rerank else None)
     # Warm up the embedder (and BM25 cache in hybrid mode) once.
-    _ = retriever.retrieve(dataset[0]["question"], top_k=5, mode=mode)
+    _ = retriever.retrieve(
+        dataset[0]["question"], top_k=5, mode=mode, use_reranker=rerank
+    )
 
     hits_1 = 0
     hits_3 = 0
@@ -73,7 +76,7 @@ def evaluate_retrieval(
         expected_page = int(row["page"])
 
         start = time.perf_counter()
-        results = retriever.retrieve(question, top_k=5, mode=mode)
+        results = retriever.retrieve(question, top_k=5, mode=mode, use_reranker=rerank)
         elapsed_ms = (time.perf_counter() - start) * 1000.0
         latencies_ms.append(elapsed_ms)
 
@@ -200,8 +203,8 @@ def run_evaluation(
         total_chunks = sum(store.add_pdf(pdf_file) for pdf_file in pdf_files)
         index_time_ms = round((time.perf_counter() - index_start) * 1000.0, 2)
 
-        semantic_metrics = evaluate_retrieval(store, dataset, mode="semantic")
-        hybrid_metrics = evaluate_retrieval(store, dataset, mode="hybrid")
+        semantic_metrics = evaluate_retrieval(store, dataset, mode="semantic", rerank=rerank)
+        hybrid_metrics = evaluate_retrieval(store, dataset, mode="hybrid", rerank=rerank)
 
         generation_results: list[dict[str, Any]] = []
         ollama_available = False
@@ -259,6 +262,7 @@ def run_evaluation(
         "retrieval": {
             "embedding_model": getattr(store.embedder, "model_name", "custom"),
             "device": "cpu",
+            "rerank": rerank,
             "num_questions": semantic_metrics["num_questions"],
             "semantic": {
                 "recall_at_1": semantic_metrics["recall_at_1"],

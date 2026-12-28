@@ -232,8 +232,8 @@ try {
     $ExitCode = $LASTEXITCODE
 }
 finally {
-    $ErrorActionPreference = $PrevErrorAction
     Pop-Location
+    $ErrorActionPreference = 'Continue'
     if ($null -ne $OllamaProc -and -not $OllamaProc.HasExited) {
         try {
             & taskkill /PID $OllamaProc.Id /T /F 2>$null | Out-Null
@@ -242,6 +242,7 @@ finally {
             Stop-Process -Id $OllamaProc.Id -Force -ErrorAction SilentlyContinue
         }
     }
+    $ErrorActionPreference = $PrevErrorAction
 }
 
 if ($ExitCode -ne 0) {

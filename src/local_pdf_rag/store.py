@@ -208,9 +208,12 @@ class VectorStore:
         self._source_indices: dict[str, list[int]] = {}
         self._revision: int = 0
         self._state_sig: tuple[tuple[int, int] | None, ...] = (None, None, None, None)
+        self._thread_lock = threading.RLock()
+        self._lock_depth: int = 0
         self._batch_depth: int = 0
         self._batch_pending: dict[str, str] = {}
         self._batch_old_ids: list[str] = []
+        self._batch_staged_ids: list[str] = []
 
         self._load()
 
@@ -227,34 +230,50 @@ class VectorStore:
     @contextmanager
     def _write_lock(self):
         """Cross-platform advisory lock protecting concurrent store mutations."""
-        self.data_dir.mkdir(parents=True, exist_ok=True)
-        with open(self.lock_path, "a+b") as lock_file:
-            if os.name == "nt":
-                import msvcrt
+        with self._thread_lock:
+            self._lock_depth += 1
+            lock_file = None
+            locked = False
+            try:
+                if self._lock_depth == 1:
+                    self.data_dir.mkdir(parents=True, exist_ok=True)
+                    lock_file = open(self.lock_path, "a+b")
+                    if os.name == "nt":
+                        import msvcrt
 
-                lock_file.seek(0)
-                deadline = time.monotonic() + 60.0
-                while True:
+                        lock_file.seek(0)
+                        deadline = time.monotonic() + 60.0
+                        while True:
+                            try:
+                                msvcrt.locking(lock_file.fileno(), msvcrt.LK_NBLCK, 1)
+                                locked = True
+                                break
+                            except OSError:
+                                if time.monotonic() >= deadline:
+                                    raise
+                                time.sleep(0.1)
+                    else:
+                        import fcntl
+
+                        fcntl.flock(lock_file.fileno(), fcntl.LOCK_EX)
+                        locked = True
+                yield
+            finally:
+                self._lock_depth -= 1
+                if self._lock_depth == 0 and lock_file is not None:
                     try:
-                        msvcrt.locking(lock_file.fileno(), msvcrt.LK_NBLCK, 1)
-                        break
-                    except OSError:
-                        if time.monotonic() >= deadline:
-                            raise
-                        time.sleep(0.1)
-                try:
-                    yield
-                finally:
-                    lock_file.seek(0)
-                    msvcrt.locking(lock_file.fileno(), msvcrt.LK_UNLCK, 1)
-            else:
-                import fcntl
+                        if locked:
+                            if os.name == "nt":
+                                import msvcrt
 
-                fcntl.flock(lock_file.fileno(), fcntl.LOCK_EX)
-                try:
-                    yield
-                finally:
-                    fcntl.flock(lock_file.fileno(), fcntl.LOCK_UN)
+                                lock_file.seek(0)
+                                msvcrt.locking(lock_file.fileno(), msvcrt.LK_UNLCK, 1)
+                            else:
+                                import fcntl
+
+                                fcntl.flock(lock_file.fileno(), fcntl.LOCK_UN)
+                    finally:
+                        lock_file.close()
 
     def _safe_library_path(self, safe_id: str, suffix: str) -> Path | None:
         """Validate safe_id and ensure resolved path stays inside library_dir."""
@@ -422,13 +441,13 @@ class VectorStore:
             yield
         except Exception:
             if self._batch_depth == 1:
-                pending_ids = list(self._batch_pending.values())
                 self._batch_pending.clear()
                 self._batch_old_ids.clear()
                 active_ids = set(self._manifest.values())
-                for pending_id in pending_ids:
+                for pending_id in self._batch_staged_ids:
                     if pending_id not in active_ids:
                         self._remove_library_files(pending_id)
+                self._batch_staged_ids.clear()
             raise
         finally:
             self._batch_depth -= 1
@@ -490,11 +509,13 @@ class VectorStore:
                             for old_id in old_ids:
                                 if old_id not in active_ids:
                                     self._remove_library_files(old_id)
+                        self._batch_staged_ids.clear()
                     except Exception:
                         active_ids = set(self._manifest.values())
-                        for pending_id in pending.values():
+                        for pending_id in self._batch_staged_ids:
                             if pending_id not in active_ids:
                                 self._remove_library_files(pending_id)
+                        self._batch_staged_ids.clear()
                         raise
 
     def _ensure_dirs(self) -> None:
@@ -657,7 +678,10 @@ class VectorStore:
                 _atomic_copy_file(old_pdf_path, stored_pdf_path)
 
         if self._batch_depth > 0:
+            if source in self._batch_pending:
+                self._batch_old_ids.append(self._batch_pending[source])
             self._batch_pending[source] = safe_id
+            self._batch_staged_ids.append(safe_id)
             if old_id is not None and old_id != safe_id:
                 self._batch_old_ids.append(old_id)
             return len(chunks)
@@ -667,17 +691,22 @@ class VectorStore:
 
         # Commit FAISS index + chunks.json BEFORE swapping manifest.json so readers never
         # observe a new manifest pointing at an old index.
-        if (
-            old_id is None
-            and source not in self._manifest
-            and self._index is not None
-            and len(self._chunks) == self._index.ntotal
-            and vectors.shape[1] == self._index.d
-        ):
-            self._append_to_index(chunks, vectors)
-        else:
-            self._rebuild_index(new_manifest)
-        self._commit_manifest(new_manifest)
+        try:
+            if (
+                old_id is None
+                and source not in self._manifest
+                and self._index is not None
+                and len(self._chunks) == self._index.ntotal
+                and vectors.shape[1] == self._index.d
+            ):
+                self._append_to_index(chunks, vectors)
+            else:
+                self._rebuild_index(new_manifest)
+            self._commit_manifest(new_manifest)
+        except Exception:
+            if safe_id not in set(self._manifest.values()):
+                self._remove_library_files(safe_id)
+            raise
 
         if old_id is not None and old_id != safe_id:
             self._remove_library_files(old_id)

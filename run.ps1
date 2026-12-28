@@ -4,8 +4,9 @@
 .DESCRIPTION
     Checks uv and .venv, verifies Ollama connectivity (starts 'ollama serve'
     in the background if installed and not running), launches Streamlit bound
-    to 127.0.0.1, and stops both Streamlit and Ollama on exit (pass
-    -KeepOllama to leave Ollama running).
+    to 127.0.0.1, and stops the Ollama process started by this launcher on exit.
+    Pass -KeepOllama to keep that process running, or -StopAllOllama to stop
+    all Ollama processes.
 #>
 [CmdletBinding()]
 param(
@@ -136,14 +137,14 @@ try {
 
     # Prevent PS 5.1 from treating native stderr warnings as terminating errors.
     $ErrorActionPreference = 'Continue'
-    Write-Host "Launching Streamlit at http://127.0.0.1:8501 (Ctrl+C to stop Streamlit and Ollama)..." -ForegroundColor Cyan
+    Write-Host "Launching Streamlit at http://127.0.0.1:8501 (Ctrl+C stops Streamlit and launcher-started Ollama; -KeepOllama keeps it running; -StopAllOllama stops all Ollama processes)..." -ForegroundColor Cyan
     & uv run --no-sync streamlit run app.py --server.address 127.0.0.1
     $ExitCode = $LASTEXITCODE
 }
 finally {
-    $ErrorActionPreference = $PrevErrorAction
     Pop-Location
-    if ($null -ne $OllamaProc -and -not $OllamaProc.HasExited) {
+    $ErrorActionPreference = 'Continue'
+    if (-not $KeepOllama -and $null -ne $OllamaProc -and -not $OllamaProc.HasExited) {
         try {
             & taskkill /PID $OllamaProc.Id /T /F 2>$null | Out-Null
         }
@@ -165,9 +166,10 @@ finally {
         }
         Write-Host "Stopped Streamlit and Ollama." -ForegroundColor Cyan
     }
-    elseif ($null -ne $OllamaProc) {
+    elseif (-not $KeepOllama -and $null -ne $OllamaProc) {
         Write-Host "Stopped Streamlit and the Ollama process started by this launcher." -ForegroundColor Cyan
     }
+    $ErrorActionPreference = $PrevErrorAction
 }
 
 exit $ExitCode

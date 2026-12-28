@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import sys
 from pathlib import Path
+from unittest.mock import patch
 
 from conftest import FakeEmbedder, make_pdf
 
@@ -79,3 +80,45 @@ def test_run_evaluation_offline_with_fake_embedder(tmp_path: Path) -> None:
         assert report["retrieval"][mode]["recall_at_5"] == 1.0
         assert report["retrieval"][mode]["avg_latency_ms"] >= 0.0
     assert report["generation"] == []
+
+
+def test_run_evaluation_reranks_retrieval_when_requested(tmp_path: Path) -> None:
+    import run_eval
+
+    docs_dir = tmp_path / "docs"
+    docs_dir.mkdir()
+    make_pdf(docs_dir / "physics.pdf", ["Force equals mass times acceleration."])
+    make_pdf(docs_dir / "statistics.pdf", ["Median is robust against strong outliers."])
+    dataset_path = tmp_path / "qa.json"
+    dataset_path.write_text(
+        json.dumps(
+            [
+                {
+                    "id": "q1",
+                    "question": "mass times acceleration",
+                    "expected_answer": "Force",
+                    "source": "physics.pdf",
+                    "page": 1,
+                }
+            ]
+        ),
+        encoding="utf-8",
+    )
+    rerank_calls: list[tuple[str, int]] = []
+
+    class FakeReranker:
+        def score(self, query: str, texts: list[str]) -> list[float]:
+            rerank_calls.append((query, len(texts)))
+            return [1.0] * len(texts)
+
+    with patch.object(run_eval, "CrossEncoderReranker", FakeReranker):
+        report = run_eval.run_evaluation(
+            docs_dir=docs_dir,
+            dataset_path=dataset_path,
+            embedder=FakeEmbedder(),
+            skip_llm=True,
+            rerank=True,
+        )
+
+    assert rerank_calls
+    assert report["retrieval"]["rerank"] is True

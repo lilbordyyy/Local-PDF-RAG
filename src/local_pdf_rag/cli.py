@@ -9,7 +9,7 @@ from pathlib import Path
 from local_pdf_rag.config import DEFAULT_DATA_DIR
 from local_pdf_rag.ingest import DEFAULT_CHUNK_OVERLAP, DEFAULT_CHUNK_SIZE, list_pdf_files
 from local_pdf_rag.retriever import CrossEncoderReranker, HybridRetriever
-from local_pdf_rag.store import VectorStore
+from local_pdf_rag.store import EmbeddingModelMismatchError, VectorStore
 
 
 def _build_parser() -> argparse.ArgumentParser:
@@ -93,7 +93,11 @@ def main(argv: Sequence[str] | None = None) -> int:
     """CLI entry point."""
     parser = _build_parser()
     args = parser.parse_args(argv)
-    store = VectorStore(data_dir=args.data_dir)
+    try:
+        store = VectorStore(data_dir=args.data_dir)
+    except EmbeddingModelMismatchError as exc:
+        print(f"Error: {exc}")
+        return 1
 
     if args.command == "index":
         target = Path(args.path)

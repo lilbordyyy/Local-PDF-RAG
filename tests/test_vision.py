@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from pathlib import Path
 
+import pymupdf
 from conftest import FakeEmbedder, make_pdf
 
 from local_pdf_rag.ingest import Chunk
@@ -72,6 +73,31 @@ def test_render_page_png_bytes_and_collect_from_store(tmp_path: Path) -> None:
     assert store.delete_pdf("exam_notes.pdf") is True
     assert store.get_pdf_path("exam_notes.pdf") is None
     assert not stored_path.exists()
+
+
+def test_owner_password_pdf_renders_with_empty_user_password(tmp_path: Path) -> None:
+    pdf_path = tmp_path / "owner_password.pdf"
+    doc = pymupdf.open()
+    page = doc.new_page()
+    page.insert_text((72, 72), "This encrypted page remains accessible to the empty user password.")
+    doc.save(
+        str(pdf_path),
+        encryption=pymupdf.PDF_ENCRYPT_AES_256,
+        owner_pw="secret",
+        user_pw="",
+    )
+    doc.close()
+
+    png_bytes = render_page_png_bytes(pdf_path, page_num=1)
+    assert png_bytes.startswith(b"\x89PNG\r\n\x1a\n")
+
+    store = VectorStore(data_dir=tmp_path / "store", embedder=FakeEmbedder())
+    store.add_pdf(pdf_path, enable_ocr=False)
+    images = collect_page_images(
+        store, [_result("encrypted page", source="owner_password.pdf")]
+    )
+    assert len(images) == 1
+    assert images[0].png_bytes.startswith(b"\x89PNG\r\n\x1a\n")
 
 
 def test_should_use_vision_word_boundaries_urls_and_compact_tables() -> None:

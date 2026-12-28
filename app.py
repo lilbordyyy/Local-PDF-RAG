@@ -84,13 +84,23 @@ _WINDOWS_RESERVED_STEMS = frozenset(
     }
 )
 _MD_IMAGE_PATTERN = re.compile(r"!\[([^\]]*)\]\(([^)]*)\)")
-_MD_EXTERNAL_LINK_PATTERN = re.compile(r"\[([^\]]+)\]\((https?://[^)]+)\)", re.IGNORECASE)
+_MD_IMAGE_REFERENCE_PATTERN = re.compile(r"!\[([^\]]*)\]\[[^\]]*\]")
+_MD_LINK_SCHEME_PATTERN = re.compile(
+    r"\[([^\]]+)\]\(\s*[A-Za-z][A-Za-z0-9+.-]*:[^)]+\)", re.IGNORECASE
+)
+_MD_LINK_REFERENCE_PATTERN = re.compile(r"(?m)^[ \t]*\[[^\]]+\]:\s*\S+.*(?:\r?\n|$)")
+_ANGLE_AUTOLINK_PATTERN = re.compile(r"<https?://[^>]+>", re.IGNORECASE)
 
 
 def _sanitize_markdown_output(text: str) -> str:
     """Neutralize Markdown images and external links so LLM output stays offline."""
     cleaned = _MD_IMAGE_PATTERN.sub(lambda m: f"[image: {m.group(1) or 'omitted'}]", text)
-    return _MD_EXTERNAL_LINK_PATTERN.sub(lambda m: m.group(1), cleaned)
+    cleaned = _MD_IMAGE_REFERENCE_PATTERN.sub(
+        lambda m: f"[image: {m.group(1) or 'omitted'}]", cleaned
+    )
+    cleaned = _MD_LINK_REFERENCE_PATTERN.sub("", cleaned)
+    cleaned = _MD_LINK_SCHEME_PATTERN.sub(lambda m: m.group(1), cleaned)
+    return _ANGLE_AUTOLINK_PATTERN.sub("[link omitted]", cleaned)
 
 
 def _save_uploaded_pdf(uploaded_file, target_dir: Path) -> Path:
@@ -197,6 +207,8 @@ def main() -> None:
     retriever = _get_retriever(store)
     profiles = load_profiles()
     active_profile = load_active_profile(DEFAULT_ACTIVE_PROFILE_PATH)
+    if active_profile.id not in profiles:
+        profiles[active_profile.id] = active_profile
     client = OllamaClient(base_url=DEFAULT_OLLAMA_URL)
     status = _cached_ollama_status(DEFAULT_OLLAMA_URL)
     entries = store.list_pdfs()
@@ -378,7 +390,7 @@ def main() -> None:
                 with tempfile.TemporaryDirectory() as tmp_dir, store.batch():
                     tmp_path = Path(tmp_dir)
                     added_files = 0
-                    for uploaded in uploaded_files:
+                    for idx, uploaded in enumerate(uploaded_files):
                         file_label = str(uploaded.name)
                         status_text.write(f"Reading `{file_label}`...")
                         progress_bar.progress(0.05)
@@ -396,7 +408,9 @@ def main() -> None:
                             )
 
                         try:
-                            pdf_path = _save_uploaded_pdf(uploaded, tmp_path)
+                            upload_dir = tmp_path / str(idx)
+                            upload_dir.mkdir(parents=True, exist_ok=True)
+                            pdf_path = _save_uploaded_pdf(uploaded, upload_dir)
                             count = store.add_pdf(
                                 pdf_path,
                                 enable_ocr=enable_ocr,

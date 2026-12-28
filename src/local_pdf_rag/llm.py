@@ -348,6 +348,10 @@ class OllamaClient:
             with self._urlopen(request, timeout=self.timeout) as response:
                 if not stream:
                     data = json.loads(response.read().decode("utf-8"))
+                    if not isinstance(data, dict):
+                        raise OllamaError("Unexpected Ollama JSON response.")
+                    if "error" in data:
+                        raise OllamaError(f"Ollama error: {data['error']}")
                     if "response" not in data:
                         raise OllamaError("Ollama response missing 'response' field.")
                     return str(data["response"]).strip()
@@ -358,8 +362,10 @@ class OllamaClient:
                     if not line:
                         continue
                     data = json.loads(line)
+                    if not isinstance(data, dict):
+                        raise OllamaError("Unexpected Ollama JSON response.")
                     if "error" in data:
-                        raise OllamaError(f"Ollama stream error: {data['error']}")
+                        raise OllamaError(f"Ollama error: {data['error']}")
                     chunk = str(data.get("response", ""))
                     if chunk:
                         parts.append(chunk)
@@ -416,6 +422,10 @@ class OllamaClient:
             with self._urlopen(request, timeout=self.timeout) as response:
                 if not stream:
                     data = json.loads(response.read().decode("utf-8"))
+                    if not isinstance(data, dict):
+                        raise OllamaError("Unexpected Ollama JSON response.")
+                    if "error" in data:
+                        raise OllamaError(f"Ollama error: {data['error']}")
                     message = data.get("message")
                     if not isinstance(message, dict) or "content" not in message:
                         raise OllamaError("Ollama response missing 'message.content' field.")
@@ -427,8 +437,10 @@ class OllamaClient:
                     if not line:
                         continue
                     data = json.loads(line)
+                    if not isinstance(data, dict):
+                        raise OllamaError("Unexpected Ollama JSON response.")
                     if "error" in data:
-                        raise OllamaError(f"Ollama stream error: {data['error']}")
+                        raise OllamaError(f"Ollama error: {data['error']}")
                     message = data.get("message")
                     chunk = str(message.get("content", "")) if isinstance(message, dict) else ""
                     if chunk:

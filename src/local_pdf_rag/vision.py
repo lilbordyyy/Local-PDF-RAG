@@ -97,6 +97,9 @@ def render_page_png_bytes(
         raise ValueError("dpi and max_dim must be positive")
 
     doc = pymupdf.open(str(pdf_path))
+    if doc.is_encrypted and not doc.authenticate(""):
+        doc.close()
+        raise ValueError(f"PDF is password-protected: {pdf_path.name}")
     try:
         return _render_doc_page_png_bytes(doc, page_num, dpi=dpi, max_dim=max_dim)
     finally:
@@ -141,6 +144,9 @@ def collect_page_images(
                 doc = open_docs.get(pdf_path)
                 if doc is None:
                     doc = pymupdf.open(str(pdf_path))
+                    if doc.is_encrypted and not doc.authenticate(""):
+                        doc.close()
+                        raise ValueError(f"PDF is password-protected: {pdf_path.name}")
                     open_docs[pdf_path] = doc
                 png_bytes = _render_doc_page_png_bytes(doc, page_num, dpi=dpi, max_dim=max_dim)
             except (OSError, ValueError, IndexError, RuntimeError):

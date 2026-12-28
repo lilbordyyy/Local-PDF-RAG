@@ -196,6 +196,73 @@ def test_extract_pages_routes_drawn_table_pages_to_pymupdf4llm(tmp_path: Path) -
     assert pages == [(1, "| A | B |\n| --- | --- |\n| 1 | 2 |")]
 
 
+def test_extract_pages_routes_compound_drawing_path_to_pymupdf4llm(tmp_path: Path) -> None:
+    from unittest.mock import patch
+
+    import pymupdf
+
+    pdf_path = tmp_path / "compound.pdf"
+    doc = pymupdf.open()
+    page = doc.new_page()
+    shape = page.new_shape()
+    for y in (100, 130, 160, 190):
+        shape.draw_line((72, y), (400, y))
+    shape.finish()
+    shape.commit()
+    page.insert_text((80, 120), "Compound drawing table with enough selectable text.")
+    doc.save(str(pdf_path))
+    doc.close()
+
+    check = pymupdf.open(str(pdf_path))
+    assert len(check[0].get_drawings()) == 1
+    check.close()
+
+    with patch(
+        "local_pdf_rag.ingest.pymupdf4llm.to_markdown",
+        return_value=[{"text": "Compound path Markdown text.", "metadata": {"page": 0}}],
+    ) as mock_md:
+        pages = extract_pages(pdf_path, enable_ocr=False)
+
+    mock_md.assert_called_once()
+    assert pages == [(1, "Compound path Markdown text.")]
+
+
+def test_extract_pages_uses_quick_text_when_layout_markdown_is_empty(tmp_path: Path) -> None:
+    from unittest.mock import patch
+
+    import pymupdf
+
+    pdf_path = tmp_path / "empty_layout.md.pdf"
+    doc = pymupdf.open()
+    page = doc.new_page()
+    for y in (100, 130, 160, 190):
+        page.draw_line((72, y), (400, y))
+    page.insert_text((80, 120), "Readable text retained when layout extraction is empty.")
+    doc.save(str(pdf_path))
+    doc.close()
+
+    with patch(
+        "local_pdf_rag.ingest.pymupdf4llm.to_markdown",
+        return_value=[{"text": "", "metadata": {"page": 0}}],
+    ) as mock_md:
+        pages = extract_pages(pdf_path, enable_ocr=False)
+
+    mock_md.assert_called_once()
+    assert pages == [(1, "Readable text retained when layout extraction is empty.")]
+
+
+def test_chunk_text_does_not_repeat_table_header_for_later_prose(tmp_path: Path) -> None:
+    table = "| X | Y |\n| --- | --- |\n| 1 | 2 |\n\n"
+    prose = "A sufficiently long prose sentence follows the table and ends this chunk. "
+    text = table + prose * 2 + "\n|x - y| <= 1 is the condition used later in this derivation."
+
+    chunks = chunk_text(text, chunk_size=100, overlap=0)
+
+    formula_chunks = [chunk for chunk in chunks if "|x - y| <= 1" in chunk]
+    assert formula_chunks
+    assert all("| X | Y |" not in chunk for chunk in formula_chunks)
+
+
 def test_extract_pages_routes_two_column_pages_to_pymupdf4llm(tmp_path: Path) -> None:
     from unittest.mock import patch
 
