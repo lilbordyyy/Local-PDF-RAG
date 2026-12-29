@@ -181,6 +181,24 @@ def test_read_pdf_page_falls_back_to_indexed_ocr_and_chunk_only_store(tmp_path: 
         service.read_pdf_page("legacy.pdf", page=1, include_image=True)
 
 
+def test_read_pdf_page_skips_full_chunks_table_scan(tmp_path: Path) -> None:
+    pdf_path = make_pdf(
+        tmp_path / "notes.pdf",
+        ["This page has plenty of selectable text so no SQLite chunk fallback is needed."],
+    )
+    store = VectorStore(data_dir=tmp_path / "store", embedder=FakeEmbedder())
+    store.add_pdf(pdf_path, enable_ocr=False)
+    service = PdfLibraryMcpService(store)
+
+    with patch.object(
+        VectorStore,
+        "chunks",
+        property(lambda _self: (_ for _ in ()).throw(AssertionError("full scan called"))),
+    ):
+        res = service.read_pdf_page("notes.pdf", page=1, include_image=False)
+    assert "selectable text" in res.text
+
+
 def test_service_validates_inputs_and_blocks_path_traversal(tmp_path: Path) -> None:
     pdf_path = make_pdf(tmp_path / "notes.pdf", ["Only one page of physics notes."])
     store = VectorStore(data_dir=tmp_path / "store", embedder=FakeEmbedder())

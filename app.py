@@ -407,7 +407,7 @@ def main() -> None:
     if pending_collection_filter is not None:
         st.session_state["collection_filter"] = pending_collection_filter
 
-    existing_sessions = session_store.list()
+    existing_sessions = session_store.list_summaries()
     active_session: dict | None = None
 
     if "active_session_id" not in st.session_state:
@@ -576,7 +576,6 @@ def main() -> None:
 
         # 2. Persistent Chat Sessions & Markdown Export
         st.subheader("Chat sessions")
-        existing_sessions = session_store.list()
         session_labels = {
             str(item["id"]): str(item.get("title") or "New chat")
             for item in existing_sessions

@@ -63,13 +63,24 @@ def test_session_reload_rename_delete_and_png_stripping(tmp_path: Path) -> None:
     # Corrupt session files are skipped safely when listing.
     (tmp_path / "sessions" / "broken.json").write_text("{not-json", encoding="utf-8")
     assert [item["id"] for item in store.list()] == [session["id"]]
+    summaries = store.list_summaries()
+    assert [item["id"] for item in summaries] == [session["id"]]
+    assert summaries[0]["title"] == "Physics"
+    assert "turns" not in summaries[0]
+    assert store.index_path.exists()
+
+    # Corrupt index file is rebuilt cleanly on next list_summaries() call.
+    store.index_path.write_text("{broken", encoding="utf-8")
+    assert [item["id"] for item in store.list_summaries()] == [session["id"]]
 
     renamed = store.rename(session["id"], "Mechanics")
     assert renamed["title"] == "Mechanics"
     assert store.load(session["id"])["title"] == "Mechanics"
+    assert store.list_summaries()[0]["title"] == "Mechanics"
     assert store.delete(session["id"]) is True
     assert store.delete(session["id"]) is False
     assert store.list() == []
+    assert store.list_summaries() == []
 
 
 def test_session_and_collection_ids_reject_path_traversal(tmp_path: Path) -> None:

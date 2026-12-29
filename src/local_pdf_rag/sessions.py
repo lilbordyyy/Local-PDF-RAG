@@ -146,6 +146,65 @@ class SessionStore:
     def __init__(self, data_dir: Path | str = "data") -> None:
         self.data_dir = Path(data_dir)
         self.sessions_dir = self.data_dir / "sessions"
+        self.index_path = self.data_dir / "sessions_index.json"
+
+    @staticmethod
+    def _summary_from_session(raw: dict, session_id: str) -> dict:
+        return {
+            "id": session_id,
+            "title": str(raw.get("title") or "New chat").strip() or "New chat",
+            "created_at": str(raw.get("created_at") or ""),
+            "updated_at": str(raw.get("updated_at") or raw.get("created_at") or ""),
+        }
+
+    def _dir_sig(self) -> tuple[int, int]:
+        if not self.sessions_dir.exists():
+            return (0, 0)
+        count = 0
+        max_mtime_ns = 0
+        with os.scandir(self.sessions_dir) as entries:
+            for entry in entries:
+                if not entry.name.endswith(".json") or not entry.is_file():
+                    continue
+                count += 1
+                mtime_ns = entry.stat().st_mtime_ns
+                if mtime_ns > max_mtime_ns:
+                    max_mtime_ns = mtime_ns
+        return (count, max_mtime_ns)
+
+    def _read_index(self) -> list[dict] | None:
+        if not self.index_path.exists():
+            return None
+        try:
+            raw = json.loads(self.index_path.read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError):
+            return None
+        if not isinstance(raw, dict):
+            return None
+        sig = self._dir_sig()
+        if raw.get("count") != sig[0] or raw.get("max_mtime_ns") != sig[1]:
+            return None
+        items = raw.get("sessions")
+        if not isinstance(items, list):
+            return None
+        return [item for item in items if isinstance(item, dict) and "id" in item]
+
+    def _write_index(self, summaries: list[dict]) -> None:
+        ordered = sorted(
+            summaries,
+            key=lambda item: (
+                str(item.get("updated_at") or item.get("created_at") or ""),
+                str(item.get("id") or ""),
+            ),
+            reverse=True,
+        )
+        sig = self._dir_sig()
+        payload = {
+            "count": sig[0],
+            "max_mtime_ns": sig[1],
+            "sessions": ordered,
+        }
+        _atomic_write_json(self.index_path, payload)
 
     def _path(self, session_id: str) -> Path:
         safe_id = validate_safe_id(session_id, "session ID")
@@ -183,7 +242,23 @@ class SessionStore:
         )
         payload["turns"] = payload.get("turns") if isinstance(payload.get("turns"), list) else []
         payload["updated_at"] = now
-        return _atomic_write_json(self._path(session_id), payload)
+        saved_path = _atomic_write_json(self._path(session_id), payload)
+        if self.index_path.exists():
+            cached = None
+            try:
+                raw_idx = json.loads(self.index_path.read_text(encoding="utf-8"))
+                if isinstance(raw_idx, dict) and isinstance(raw_idx.get("sessions"), list):
+                    cached = [
+                        item
+                        for item in raw_idx["sessions"]
+                        if isinstance(item, dict) and str(item.get("id")) != session_id
+                    ]
+            except (OSError, json.JSONDecodeError):
+                cached = None
+            if cached is not None:
+                cached.append(self._summary_from_session(payload, session_id))
+                self._write_index(cached)
+        return saved_path
 
     def load(self, session_id: str) -> dict:
         path = self._path(session_id)
@@ -236,11 +311,50 @@ class SessionStore:
         self.save(session)
         return self.load(session_id)
 
+    def list_summaries(self) -> list[dict]:
+        """Return lightweight session metadata sorted by updated_at desc via an index cache."""
+        if not self.sessions_dir.exists():
+            return []
+        cached = self._read_index()
+        if cached is not None:
+            return cached
+        summaries: list[dict] = []
+        for path in self.sessions_dir.glob("*.json"):
+            try:
+                safe_stem = validate_safe_id(path.stem, "session ID")
+                raw = json.loads(path.read_text(encoding="utf-8"))
+            except (OSError, json.JSONDecodeError, ValueError):
+                continue
+            if not isinstance(raw, dict):
+                continue
+            summaries.append(self._summary_from_session(raw, safe_stem))
+        summaries.sort(
+            key=lambda item: (
+                str(item.get("updated_at") or item.get("created_at") or ""),
+                str(item.get("id") or ""),
+            ),
+            reverse=True,
+        )
+        self._write_index(summaries)
+        return summaries
+
     def delete(self, session_id: str) -> bool:
         path = self._path(session_id)
         if not path.exists():
             return False
         path.unlink(missing_ok=True)
+        if self.index_path.exists():
+            try:
+                raw_idx = json.loads(self.index_path.read_text(encoding="utf-8"))
+                if isinstance(raw_idx, dict) and isinstance(raw_idx.get("sessions"), list):
+                    remaining = [
+                        item
+                        for item in raw_idx["sessions"]
+                        if isinstance(item, dict) and str(item.get("id")) != session_id
+                    ]
+                    self._write_index(remaining)
+            except (OSError, json.JSONDecodeError):
+                self.index_path.unlink(missing_ok=True)
         return True
 
 

@@ -14,7 +14,7 @@ from typing import Any, Literal
 import pymupdf
 
 from local_pdf_rag.config import DEFAULT_DATA_DIR
-from local_pdf_rag.ingest import extract_pages
+from local_pdf_rag.ingest import Chunk, extract_pages
 from local_pdf_rag.retriever import CrossEncoderReranker, HybridRetriever, Reranker, RetrievalMode
 from local_pdf_rag.store import VectorStore, _chunk_sort_key
 from local_pdf_rag.vision import render_page_png_bytes
@@ -135,13 +135,27 @@ class PdfLibraryMcpService:
         return candidate
 
     def _indexed_page_chunks(self, source: str, page: int) -> list[str]:
-        matching = [
-            chunk
-            for chunk in self.store.chunks
-            if chunk.source == source and chunk.page == page
-        ]
+        if not self.store.db_path.exists():
+            return []
+        with self.store._db_connect(readonly=True) as conn:
+            rows = conn.execute(
+                "SELECT chunk_id, source, page, text FROM chunks "
+                "WHERE source = ? AND page = ?",
+                (source, page),
+            ).fetchall()
+        matching = [Chunk(str(r[0]), str(r[1]), int(r[2]), str(r[3])) for r in rows]
         matching.sort(key=_chunk_sort_key)
         return [chunk.text for chunk in matching if chunk.text.strip()]
+
+    def _indexed_source_pages(self, source: str) -> list[int]:
+        if not self.store.db_path.exists():
+            return []
+        with self.store._db_connect(readonly=True) as conn:
+            rows = conn.execute(
+                "SELECT DISTINCT page FROM chunks WHERE source = ? ORDER BY page",
+                (source,),
+            ).fetchall()
+        return [int(r[0]) for r in rows]
 
     def list_pdfs(self) -> dict[str, Any]:
         """List all indexed PDFs in the library, reloading on external index changes."""
@@ -251,9 +265,7 @@ class PdfLibraryMcpService:
                     raise ValueError(
                         f"Local PDF file for '{clean_source}' is not available to render an image."
                     )
-                source_pages = sorted(
-                    {c.page for c in self.store.chunks if c.source == clean_source}
-                )
+                source_pages = self._indexed_source_pages(clean_source)
                 if not source_pages or page not in source_pages:
                     max_p = max(source_pages) if source_pages else 0
                     raise ValueError(
@@ -286,9 +298,10 @@ class PdfLibraryMcpService:
                 page_range=(page, page),
             )
             page_text = extracted[0][1] if extracted else ""
-            indexed_fallback = self._indexed_page_chunks(clean_source, page)
-            if indexed_fallback and len(page_text) < 20:
-                page_text = "\n\n".join(indexed_fallback)
+            if len(page_text) < 20:
+                indexed_fallback = self._indexed_page_chunks(clean_source, page)
+                if indexed_fallback:
+                    page_text = "\n\n".join(indexed_fallback)
 
             png_bytes = (
                 render_page_png_bytes(pdf_path, page_num=page, dpi=dpi, max_dim=max_dim)

@@ -7,6 +7,7 @@ import json
 import sys
 from collections.abc import Sequence
 from pathlib import Path
+from typing import TYPE_CHECKING, Any
 
 from local_pdf_rag.config import (
     DEFAULT_ACTIVE_PROFILE_PATH,
@@ -15,22 +16,59 @@ from local_pdf_rag.config import (
     HardwareProfile,
     load_active_profile,
 )
-from local_pdf_rag.ingest import (
-    DEFAULT_CHUNK_OVERLAP,
-    DEFAULT_CHUNK_SIZE,
-    list_pdf_files,
-    parse_page_range,
-)
-from local_pdf_rag.llm import (
-    AnswerResult,
-    ModelInfo,
-    OllamaClient,
-    OllamaError,
-    expand_followup_query,
-)
-from local_pdf_rag.retriever import CrossEncoderReranker, HybridRetriever, RetrievalMode
-from local_pdf_rag.store import EmbeddingModelMismatchError, VectorStore
-from local_pdf_rag.vision import VisionMode, collect_page_images, should_use_vision
+
+DEFAULT_CHUNK_SIZE = 900
+DEFAULT_CHUNK_OVERLAP = 120
+
+if TYPE_CHECKING:
+    from local_pdf_rag.llm import AnswerResult, ModelInfo, OllamaClient
+    from local_pdf_rag.retriever import CrossEncoderReranker, HybridRetriever, RetrievalMode
+    from local_pdf_rag.store import VectorStore
+    from local_pdf_rag.vision import VisionMode
+
+
+def __getattr__(name: str) -> Any:
+    """Lazy-load heavy runtime classes so CLI --help stays fast while keeping patch seams."""
+    if name == "VectorStore":
+        from local_pdf_rag.store import VectorStore
+
+        return VectorStore
+    if name == "CrossEncoderReranker":
+        from local_pdf_rag.retriever import CrossEncoderReranker
+
+        return CrossEncoderReranker
+    if name == "OllamaClient":
+        from local_pdf_rag.llm import OllamaClient
+
+        return OllamaClient
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+
+
+def _get_store_cls() -> type[VectorStore]:
+    cls = globals().get("VectorStore")
+    if cls is not None:
+        return cls
+    from local_pdf_rag.store import VectorStore as _VectorStore
+
+    return _VectorStore
+
+
+def _get_reranker_cls() -> type[CrossEncoderReranker]:
+    cls = globals().get("CrossEncoderReranker")
+    if cls is not None:
+        return cls
+    from local_pdf_rag.retriever import CrossEncoderReranker as _CrossEncoderReranker
+
+    return _CrossEncoderReranker
+
+
+def _get_ollama_client_cls() -> type[OllamaClient]:
+    cls = globals().get("OllamaClient")
+    if cls is not None:
+        return cls
+    from local_pdf_rag.llm import OllamaClient as _OllamaClient
+
+    return _OllamaClient
 
 
 def _build_parser() -> argparse.ArgumentParser:
@@ -256,6 +294,9 @@ def _run_grounded_turn(
     history: list[tuple[str, str]] | None = None,
     json_output: bool = False,
 ) -> tuple[AnswerResult, list[str], bool]:
+    from local_pdf_rag.llm import expand_followup_query
+    from local_pdf_rag.vision import collect_page_images, should_use_vision
+
     prior_questions = [q for q, _ in history] if history else []
     retrieval_query = expand_followup_query(question, prior_questions)
     results = retriever.retrieve(
@@ -305,6 +346,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     args = parser.parse_args(argv)
     if args.command == "mcp":
         from local_pdf_rag.mcp_server import MissingMcpDependencyError, run_mcp_server
+        from local_pdf_rag.store import EmbeddingModelMismatchError
 
         try:
             run_mcp_server(data_dir=args.data_dir)
@@ -313,13 +355,17 @@ def main(argv: Sequence[str] | None = None) -> int:
             return 1
         return 0
 
+    from local_pdf_rag.store import EmbeddingModelMismatchError
+
+    store_cls = _get_store_cls()
     try:
-        store = VectorStore(data_dir=args.data_dir)
+        store = store_cls(data_dir=args.data_dir)
     except EmbeddingModelMismatchError as exc:
         print(f"Error: {exc}")
         return 1
 
     if args.command == "index":
+        from local_pdf_rag.ingest import list_pdf_files, parse_page_range
         target = Path(args.path)
         if not target.exists():
             print(f"Error: path not found: {target}")
@@ -388,7 +434,9 @@ def main(argv: Sequence[str] | None = None) -> int:
         return 1 if failed == len(pdf_files) else 0
 
     if args.command == "query":
-        reranker = CrossEncoderReranker() if args.rerank else None
+        from local_pdf_rag.retriever import HybridRetriever
+
+        reranker = _get_reranker_cls()() if args.rerank else None
         retriever = HybridRetriever(store, reranker=reranker)
         results = retriever.retrieve(
             args.question,
@@ -430,10 +478,13 @@ def main(argv: Sequence[str] | None = None) -> int:
         return 0
 
     if args.command in {"ask", "chat"}:
+        from local_pdf_rag.llm import OllamaError
+        from local_pdf_rag.retriever import HybridRetriever
+
         profile = load_active_profile(DEFAULT_ACTIVE_PROFILE_PATH)
         model = args.model or profile.model
         top_k = args.top_k if args.top_k is not None else profile.top_k
-        client = OllamaClient(base_url=args.ollama_url)
+        client = _get_ollama_client_cls()(base_url=args.ollama_url)
         status = client.check_status()
         if not status.running:
             print(f"Error: {status.error or 'Ollama is not running.'}", file=sys.stderr)
@@ -452,7 +503,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             fallback_vision=fallback_vision,
             fallback_context_length=fallback_ctx,
         )
-        reranker = CrossEncoderReranker() if args.rerank else None
+        reranker = _get_reranker_cls()() if args.rerank else None
         retriever = HybridRetriever(store, reranker=reranker)
 
         if args.command == "ask":

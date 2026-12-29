@@ -1217,20 +1217,32 @@ class VectorStore:
         if not match_query:
             return []
 
-        sql = (
-            "SELECT c.chunk_id, c.source, c.page, c.text "
-            "FROM chunks_fts "
-            "JOIN chunks c ON c.id = chunks_fts.rowid "
-            "WHERE chunks_fts MATCH ?"
-        )
-        params: list[object] = [match_query]
-        if sources is not None:
+        if sources is None:
+            sql = (
+                "WITH hits AS ("
+                "SELECT rowid, bm25(chunks_fts) AS score "
+                "FROM chunks_fts "
+                "WHERE chunks_fts MATCH ? "
+                "ORDER BY score, rowid "
+                "LIMIT ?"
+                ") "
+                "SELECT c.chunk_id, c.source, c.page, c.text "
+                "FROM hits "
+                "JOIN chunks c ON c.id = hits.rowid "
+                "ORDER BY hits.score, c.id"
+            )
+            params: list[object] = [match_query, top_k]
+        else:
             unique_sources = sorted(set(sources))
             placeholders = ",".join("?" for _ in unique_sources)
-            sql += f" AND c.source IN ({placeholders})"
-            params.extend(unique_sources)
-        sql += " ORDER BY bm25(chunks_fts), c.id LIMIT ?"
-        params.append(top_k)
+            sql = (
+                "SELECT c.chunk_id, c.source, c.page, c.text "
+                "FROM chunks_fts "
+                "JOIN chunks c ON c.id = chunks_fts.rowid "
+                f"WHERE chunks_fts MATCH ? AND c.source IN ({placeholders}) "
+                "ORDER BY bm25(chunks_fts), c.id LIMIT ?"
+            )
+            params = [match_query, *unique_sources, top_k]
 
         with self._db_connect(readonly=True) as conn:
             try:
@@ -1265,26 +1277,42 @@ class VectorStore:
         else:
             allowed_sources = None
 
-        if allowed_sources is not None:
-            sorted_sources = sorted(allowed_sources)
-            placeholders = ",".join("?" for _ in sorted_sources)
-            with self._db_connect(readonly=True) as conn:
-                id_rows = conn.execute(
-                    f"SELECT id FROM chunks WHERE source IN ({placeholders})",
-                    sorted_sources,
-                ).fetchall()
-            allowed_ids = [int(r[0]) for r in id_rows]
-            if not allowed_ids:
-                return []
-            query_vec = _normalize_vectors(self.embedder.embed([query]))
-            k = min(top_k, len(allowed_ids))
-            sel = faiss.IDSelectorBatch(np.asarray(allowed_ids, dtype=np.int64))
-            params = faiss.SearchParameters(sel=sel)
-            scores, indices = self._index.search(query_vec, k, params=params)
-        else:
-            query_vec = _normalize_vectors(self.embedder.embed([query]))
-            k = min(top_k, self._index.ntotal)
-            scores, indices = self._index.search(query_vec, k)
+        prev_omp_threads: int | None = None
+        use_single_thread = (
+            self._index.ntotal < 25_000
+            and hasattr(faiss, "omp_get_max_threads")
+            and hasattr(faiss, "omp_set_num_threads")
+        )
+        if use_single_thread:
+            prev_omp_threads = int(faiss.omp_get_max_threads())
+            if prev_omp_threads > 1:
+                faiss.omp_set_num_threads(1)
+            else:
+                prev_omp_threads = None
+        try:
+            if allowed_sources is not None:
+                sorted_sources = sorted(allowed_sources)
+                placeholders = ",".join("?" for _ in sorted_sources)
+                with self._db_connect(readonly=True) as conn:
+                    id_rows = conn.execute(
+                        f"SELECT id FROM chunks WHERE source IN ({placeholders})",
+                        sorted_sources,
+                    ).fetchall()
+                allowed_ids = [int(r[0]) for r in id_rows]
+                if not allowed_ids:
+                    return []
+                query_vec = _normalize_vectors(self.embedder.embed([query]))
+                k = min(top_k, len(allowed_ids))
+                sel = faiss.IDSelectorBatch(np.asarray(allowed_ids, dtype=np.int64))
+                params = faiss.SearchParameters(sel=sel)
+                scores, indices = self._index.search(query_vec, k, params=params)
+            else:
+                query_vec = _normalize_vectors(self.embedder.embed([query]))
+                k = min(top_k, self._index.ntotal)
+                scores, indices = self._index.search(query_vec, k)
+        finally:
+            if prev_omp_threads is not None:
+                faiss.omp_set_num_threads(prev_omp_threads)
 
         ordered_hits: list[tuple[int, float]] = [
             (int(idx), float(score))
