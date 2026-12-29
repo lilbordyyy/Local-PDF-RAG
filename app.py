@@ -24,6 +24,13 @@ from local_pdf_rag.llm import (
     is_visual_limitation_response,
 )
 from local_pdf_rag.retriever import CrossEncoderReranker, HybridRetriever, RetrievalMode
+from local_pdf_rag.sessions import (
+    CollectionStore,
+    SessionStore,
+    auto_title,
+    build_markdown_export,
+    sanitize_markdown_output,
+)
 from local_pdf_rag.store import (
     EmbeddingModelMismatchError,
     FastEmbedEmbedder,
@@ -89,24 +96,12 @@ _WINDOWS_RESERVED_STEMS = frozenset(
         *(f"LPT{i}" for i in range(1, 10)),
     }
 )
-_MD_IMAGE_PATTERN = re.compile(r"!\[([^\]]*)\]\(([^)]*)\)")
-_MD_IMAGE_REFERENCE_PATTERN = re.compile(r"!\[([^\]]*)\]\[[^\]]*\]")
-_MD_LINK_SCHEME_PATTERN = re.compile(
-    r"\[([^\]]+)\]\(\s*[A-Za-z][A-Za-z0-9+.-]*:[^)]+\)", re.IGNORECASE
-)
-_MD_LINK_REFERENCE_PATTERN = re.compile(r"(?m)^[ \t]*\[[^\]]+\]:\s*\S+.*(?:\r?\n|$)")
-_ANGLE_AUTOLINK_PATTERN = re.compile(r"<https?://[^>]+>", re.IGNORECASE)
+_sanitize_markdown_output = sanitize_markdown_output
 
 
-def _sanitize_markdown_output(text: str) -> str:
-    """Neutralize Markdown images and external links so LLM output stays offline."""
-    cleaned = _MD_IMAGE_PATTERN.sub(lambda m: f"[image: {m.group(1) or 'omitted'}]", text)
-    cleaned = _MD_IMAGE_REFERENCE_PATTERN.sub(
-        lambda m: f"[image: {m.group(1) or 'omitted'}]", cleaned
-    )
-    cleaned = _MD_LINK_REFERENCE_PATTERN.sub("", cleaned)
-    cleaned = _MD_LINK_SCHEME_PATTERN.sub(lambda m: m.group(1), cleaned)
-    return _ANGLE_AUTOLINK_PATTERN.sub("[link omitted]", cleaned)
+def _build_markdown_export(session: dict, active_sources: list[str] | None = None) -> str:
+    """Build a Markdown export using the app's offline Markdown sanitizer."""
+    return build_markdown_export(session, active_sources, sanitize=_sanitize_markdown_output)
 
 
 def _save_uploaded_pdf(uploaded_file, target_dir: Path) -> Path:
@@ -384,29 +379,165 @@ def main() -> None:
     status = _cached_ollama_status(DEFAULT_OLLAMA_URL)
     entries = store.list_pdfs()
 
+    session_store = SessionStore(store.data_dir)
+    collection_store = CollectionStore(store.data_dir)
+    indexed_source_names = [str(item["source"]) for item in entries]
+    if collection_store.path.exists():
+        collections = collection_store.prune_missing_sources(indexed_source_names)
+    else:
+        collections = {}
+
+    # Apply any deferred widget resets before instantiating sidebar widgets.
+    pending_session_id = st.session_state.pop("_pending_session_id", None)
+    if pending_session_id is not None:
+        st.session_state["active_session_id"] = pending_session_id or None
+        st.session_state.pop("session_switch", None)
+    pending_collection_filter = st.session_state.pop("_pending_collection_filter", None)
+    if pending_collection_filter is not None:
+        st.session_state["collection_filter"] = pending_collection_filter
+
+    existing_sessions = session_store.list()
+    active_session: dict | None = None
+
+    if "active_session_id" not in st.session_state:
+        # Restore the latest saved session on fresh startup, without overwriting
+        # any pre-seeded in-memory chat_history (e.g. AppTest fixtures).
+        if existing_sessions and "chat_history" not in st.session_state:
+            latest_id = str(existing_sessions[0]["id"])
+            try:
+                active_session = session_store.load(latest_id)
+                st.session_state["active_session_id"] = latest_id
+                st.session_state["chat_history"] = list(active_session.get("turns") or [])
+            except (KeyError, RuntimeError, ValueError):
+                st.session_state["active_session_id"] = None
+        else:
+            st.session_state["active_session_id"] = None
+
+    active_session_id: str | None = st.session_state.get("active_session_id")
+    if active_session is None and active_session_id:
+        try:
+            active_session = session_store.load(active_session_id)
+        except (KeyError, RuntimeError, ValueError):
+            active_session = None
+            active_session_id = None
+            st.session_state["active_session_id"] = None
+
+    def _persist_active_session(active_sources: list[str] | None = None) -> dict:
+        nonlocal active_session, active_session_id
+        history = st.session_state.setdefault("chat_history", [])
+        if active_session is None:
+            initial_title = (
+                auto_title(str(history[0].get("question") or "New chat"))
+                if history
+                else "New chat"
+            )
+            active_session = session_store.create(title=initial_title)
+            active_session_id = str(active_session["id"])
+            st.session_state["active_session_id"] = active_session_id
+        payload = dict(active_session)
+        payload["turns"] = history
+        if active_sources is not None:
+            payload["active_sources"] = list(active_sources)
+        if history and str(payload.get("title") or "New chat") == "New chat":
+            payload["title"] = auto_title(str(history[0].get("question") or "New chat"))
+        session_store.save(payload)
+        active_session = session_store.load(str(payload["id"]))
+        active_session_id = str(active_session["id"])
+        return active_session
+
     if "top_k_slider" not in st.session_state:
         st.session_state["top_k_slider"] = min(max(active_profile.top_k, 1), 8)
 
     with st.sidebar:
-        # 1. Library first (what students interact with most)
+        # 1. Collections & Library (retrieval scope first so active_sources is always current)
+        st.subheader("Collections")
+        collection_options = ["All PDFs", *sorted(collections)]
+        if st.session_state.get("collection_filter") not in collection_options:
+            st.session_state["collection_filter"] = "All PDFs"
+        collection_filter = st.selectbox(
+            "Retrieval scope",
+            options=collection_options,
+            key="collection_filter",
+        )
+        with st.expander("Manage collections", expanded=False):
+            new_collection = st.text_input(
+                "New collection name",
+                key="new_collection_name",
+                placeholder="Physics",
+            )
+            if st.button("Create collection", use_container_width=True, key="create_collection"):
+                name = new_collection.strip()
+                if name:
+                    try:
+                        collection_store.create(name)
+                        _set_flash("success", f"Created collection `{name}`.")
+                        st.rerun()
+                    except ValueError as exc:
+                        st.error(str(exc))
+
+            if collections:
+                collection_name = st.selectbox(
+                    "Collection",
+                    options=sorted(collections),
+                    key="manage_collection_name",
+                )
+                assigned = st.multiselect(
+                    "PDFs in this collection",
+                    options=indexed_source_names,
+                    default=[
+                        source
+                        for source in collections.get(collection_name, [])
+                        if source in indexed_source_names
+                    ],
+                    key=f"collection_sources::{collection_name}",
+                )
+                if st.button(
+                    "Save collection",
+                    use_container_width=True,
+                    key=f"save_collection::{collection_name}",
+                ):
+                    collection_store.set_sources(collection_name, assigned)
+                    _set_flash("success", f"Saved collection `{collection_name}`.")
+                    st.rerun()
+                if st.button(
+                    "Delete collection",
+                    use_container_width=True,
+                    key=f"delete_collection::{collection_name}",
+                ):
+                    collection_store.delete(collection_name)
+                    st.session_state["_pending_collection_filter"] = "All PDFs"
+                    _set_flash("info", f"Deleted collection `{collection_name}`.")
+                    st.rerun()
+
+        st.divider()
         st.subheader("Your PDFs")
         selected_sources: list[str] = []
+        if collection_filter != "All PDFs":
+            collection_source_set = set(collections.get(collection_filter, []))
+            visible_entries = [
+                entry for entry in entries if str(entry["source"]) in collection_source_set
+            ]
+        else:
+            visible_entries = entries
+
         if not entries:
             st.caption("No files added yet.")
+        elif not visible_entries:
+            st.caption(f"No PDFs assigned to `{collection_filter}` yet.")
         else:
-            if len(entries) >= 2:
+            if len(visible_entries) >= 2:
                 btn_all, btn_none = st.columns(2)
                 with btn_all:
                     if st.button("All", use_container_width=True, key="select_all_pdfs"):
-                        for item in entries:
+                        for item in visible_entries:
                             st.session_state[f"filter::{item['source']}"] = True
                         st.rerun()
                 with btn_none:
                     if st.button("None", use_container_width=True, key="select_none_pdfs"):
-                        for item in entries:
+                        for item in visible_entries:
                             st.session_state[f"filter::{item['source']}"] = False
                         st.rerun()
-            for entry in entries:
+            for entry in visible_entries:
                 source = str(entry["source"])
                 col_check, col_del = st.columns([5, 1])
                 with col_check:
@@ -428,7 +559,131 @@ def main() -> None:
                             ):
                                 st.session_state.pop("active_page_preview", None)
                             _set_flash("info", f"Removed `{source}`.")
-                        st.rerun()
+                            st.rerun()
+
+        st.divider()
+
+        # 2. Persistent Chat Sessions & Markdown Export
+        st.subheader("Chat sessions")
+        existing_sessions = session_store.list()
+        session_labels = {
+            str(item["id"]): str(item.get("title") or "New chat")
+            for item in existing_sessions
+        }
+        session_ids = list(session_labels)
+        if session_ids:
+            if active_session_id not in session_ids:
+                select_options = ["__new__", *session_ids]
+                session_labels["__new__"] = "Unsaved new chat"
+                current_choice = "__new__"
+            else:
+                select_options = session_ids
+                current_choice = active_session_id
+            if st.session_state.get("session_switch") not in select_options:
+                st.session_state["session_switch"] = current_choice
+            selected_session = st.selectbox(
+                "Saved session",
+                options=select_options,
+                format_func=lambda sid: session_labels.get(sid, "New chat"),
+                key="session_switch",
+            )
+            if selected_session != current_choice and selected_session != "__new__":
+                try:
+                    loaded = session_store.load(selected_session)
+                except (KeyError, RuntimeError, ValueError):
+                    loaded = None
+                if loaded is not None:
+                    st.session_state["_pending_session_id"] = str(loaded["id"])
+                    st.session_state["chat_history"] = list(loaded.get("turns") or [])
+                    st.session_state.pop("active_page_preview", None)
+                    st.session_state["show_session_rename"] = False
+                    st.rerun()
+        else:
+            st.caption("No saved sessions yet.")
+
+        new_col, rename_col, delete_col = st.columns(3)
+        with new_col:
+            if st.button("New", use_container_width=True, key="session_new"):
+                created = session_store.create()
+                st.session_state["_pending_session_id"] = str(created["id"])
+                st.session_state["chat_history"] = []
+                st.session_state.pop("active_page_preview", None)
+                st.session_state["show_session_rename"] = False
+                st.rerun()
+        with rename_col:
+            if st.button(
+                "Rename",
+                use_container_width=True,
+                key="session_rename",
+                disabled=active_session_id is None,
+            ):
+                st.session_state["show_session_rename"] = not st.session_state.get(
+                    "show_session_rename", False
+                )
+        with delete_col:
+            if st.button(
+                "Delete",
+                use_container_width=True,
+                key="session_delete",
+                disabled=active_session_id is None,
+            ):
+                if active_session_id is not None:
+                    session_store.delete(active_session_id)
+                remaining = session_store.list()
+                if remaining:
+                    next_id = str(remaining[0]["id"])
+                    try:
+                        next_session = session_store.load(next_id)
+                        st.session_state["_pending_session_id"] = next_id
+                        st.session_state["chat_history"] = list(next_session.get("turns") or [])
+                    except (KeyError, RuntimeError, ValueError):
+                        st.session_state["_pending_session_id"] = ""
+                        st.session_state["chat_history"] = []
+                else:
+                    st.session_state["_pending_session_id"] = ""
+                    st.session_state["chat_history"] = []
+                st.session_state.pop("active_page_preview", None)
+                st.session_state["show_session_rename"] = False
+                st.rerun()
+
+        if st.session_state.get("show_session_rename", False) and active_session_id is not None:
+            rename_title = st.text_input(
+                "Session title",
+                value=str((active_session or {}).get("title") or "New chat"),
+                key="session_rename_title",
+            )
+            save_col, cancel_col = st.columns(2)
+            with save_col:
+                if st.button("Save title", use_container_width=True, key="session_rename_save"):
+                    session_store.rename(active_session_id, rename_title)
+                    st.session_state["show_session_rename"] = False
+                    st.rerun()
+            with cancel_col:
+                if st.button("Cancel", use_container_width=True, key="session_rename_cancel"):
+                    st.session_state["show_session_rename"] = False
+                    st.rerun()
+
+        if st.session_state.get("chat_history"):
+            export_title = str((active_session or {}).get("title") or "New chat")
+            export_sources = selected_sources or list(
+                (active_session or {}).get("active_sources") or []
+            )
+            export_session = {
+                **(active_session or {}),
+                "title": export_title,
+                "turns": st.session_state["chat_history"],
+                "active_sources": export_sources,
+            }
+            markdown = _build_markdown_export(export_session, export_sources)
+            export_name = re.sub(r"[^A-Za-z0-9._-]+", "-", export_title).strip("-")
+            st.download_button(
+                "Export chat (.md)",
+                data=markdown,
+                file_name=f"{export_name or 'chat'}.md",
+                mime="text/markdown",
+                use_container_width=True,
+                key="export_chat_markdown",
+            )
 
         st.divider()
 
@@ -526,6 +781,8 @@ def main() -> None:
             if st.button("Clear chat", use_container_width=True):
                 st.session_state["chat_history"] = []
                 st.session_state.pop("active_page_preview", None)
+                if active_session_id is not None:
+                    _persist_active_session(selected_sources)
                 st.rerun()
 
     # Minimal main view
@@ -713,6 +970,7 @@ def main() -> None:
                 }
                 _render_assistant_message(turn_record, store=store, turn_id=len(chat_history))
                 chat_history.append(turn_record)
+                _persist_active_session(selected_sources)
                 # Keep raw PNG bytes bounded to the last 4 turns in session state.
                 if len(chat_history) > 4:
                     for old_turn in chat_history[:-4]:
