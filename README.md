@@ -21,6 +21,7 @@
 - **Exact Page Citations:** Every answer links back to `[filename, p. X]` using hybrid `BAAI/bge-small-en-v1.5`, Lucene BM25, and an ONNX cross-encoder reranker.
 - **Tables, OCR & Vision:** Reads Markdown tables with `pymupdf4llm`, handles scanned pages via table-aware `RapidOCR`, and inspects diagrams/graphs with Ollama Vision on `4 GB+` presets (or any locally installed Vision model picked in Settings).
 - **Dynamic Ollama Models & CLI Q&A:** Pick any locally pulled Ollama model with automatic `/api/show` Vision/reasoning detection, and run grounded `ask` or interactive `chat` sessions right from the terminal.
+- **Persistent Study Workspace:** Saves multi-session chat history locally, groups PDFs into named collections for one-click retrieval filtering, and exports cited Q&A sessions to Markdown (`.md`).
 - **Version `2.0.2` Ready:** Works on Windows, Linux, and macOS with a multi-turn Streamlit chat UI and CLI.
 
 ## Quick Start
@@ -98,7 +99,7 @@ flowchart LR
 - `run.ps1` checks Ollama (starts it in the background if stopped) and launches Streamlit. Pressing `Ctrl+C` stops Streamlit and any Ollama process started by `run.ps1`; pass `-KeepOllama` to keep that process running, or `-StopAllOllama` to stop all Ollama processes.
 - The first time you index a PDF, `BAAI/bge-small-en-v1.5` (~67 MB ONNX) is downloaded once and cached in `~/.cache/local-pdf-rag/fastembed` (override with `FASTEMBED_CACHE_PATH`). The first time you ask a question with smart reranking enabled, `Xenova/ms-marco-MiniLM-L-6-v2` (~80 MB ONNX) is cached in the same folder. FastEmbed loads cached models with `local_files_only=True` first and falls back to download only on a cache miss, so indexing and search run offline after setup.
 - On Recommended and Best presets, Ollama Vision inspects up to 2 retrieved page images directly for graphs, diagrams, and tables.
-- Data is stored locally in `data/library/` (per-PDF chunk metadata and vectors), `data/files/` (local PDF copies used by Vision page reading), and `data/index/` (FAISS index and embedding model metadata).
+- Data is stored locally in `data/library/` (per-PDF chunk metadata and vectors), `data/files/` (local PDF copies used by Vision page reading), `data/index/` (FAISS index and embedding model metadata), `data/sessions/` (saved chat sessions without raw image bytes), and `data/collections.json` (named PDF collections).
 - **Upgrading from `v2.0.x` (PyTorch) to FastEmbed ONNX:** existing `v2.0.x` FAISS indexes built with `BAAI/bge-small-en-v1.5` remain compatible (no re-index required). Run `uninstall.ps1` if you want to remove the old Hugging Face PyTorch cache.
 - **Upgrading from `v1.x`:** delete `data\` (or run `uninstall.ps1` and pick option 1) and re-add your PDFs so vectors use `BAAI/bge-small-en-v1.5` and `data/files/` is populated for Vision.
 

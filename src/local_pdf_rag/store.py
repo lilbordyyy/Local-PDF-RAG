@@ -865,6 +865,11 @@ class VectorStore:
             self._rebuild_index(new_manifest)
             self._commit_manifest(new_manifest)
             self._remove_library_files(safe_id)
+            collections_path = self.data_dir / "collections.json"
+            if collections_path.exists():
+                from local_pdf_rag.sessions import CollectionStore
+
+                CollectionStore(self.data_dir).remove_pdf(source)
             return True
 
     def list_pdfs(self) -> list[dict[str, str | int]]:
