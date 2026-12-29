@@ -18,7 +18,7 @@
 ## Highlights
 
 - **100% Local & Private:** No cloud APIs or API keys. Indexing, search, and chat run on your machine through Ollama.
-- **Exact Page Citations:** Every answer links back to `[filename, p. X]` using hybrid `BAAI/bge-small-en-v1.5`, Lucene BM25, and an ONNX cross-encoder reranker.
+- **Exact Page Citations:** Every answer links back to `[filename, p. X]` using hybrid `BAAI/bge-small-en-v1.5` (`FAISS IndexIDMap2`), SQLite WAL/FTS5 BM25, and an ONNX cross-encoder reranker.
 - **Tables, OCR & Vision:** Reads Markdown tables with `pymupdf4llm`, handles scanned pages via table-aware `RapidOCR`, and inspects diagrams/graphs with Ollama Vision on `4 GB+` presets.
 - **Version `2.0.2` Ready:** Works on Windows, Linux, and macOS with a multi-turn Streamlit chat UI and CLI.
 
@@ -79,8 +79,8 @@ flowchart LR
   Parse -->|sparse page| OCR["RapidOCR (table-aware)"]
   Parse --> Chunk["Chunker (900 chars, 120 overlap)"]
   OCR --> Chunk
-  Chunk --> Emb["bge-small-en-v1.5 (ONNX CPU) → FAISS IndexFlatIP"]
-  Chunk --> BM25["BM25 tokenizer → Lucene BM25"]
+  Chunk --> Emb["bge-small-en-v1.5 (ONNX CPU) → FAISS IndexIDMap2"]
+  Chunk --> BM25["Formula tokenizer → SQLite WAL + FTS5 BM25"]
   Emb --> RRF["RRF fusion"]
   BM25 --> RRF
   RRF --> Rerank["Cross-Encoder Reranker (ONNX CPU)"]
@@ -97,7 +97,7 @@ flowchart LR
 - `run.ps1` checks Ollama (starts it in the background if stopped) and launches Streamlit. Pressing `Ctrl+C` stops Streamlit and any Ollama process started by `run.ps1`; pass `-KeepOllama` to keep that process running, or `-StopAllOllama` to stop all Ollama processes.
 - The first time you index a PDF, `BAAI/bge-small-en-v1.5` (~67 MB ONNX) is downloaded once and cached in `~/.cache/local-pdf-rag/fastembed` (override with `FASTEMBED_CACHE_PATH`). The first time you ask a question with smart reranking enabled, `Xenova/ms-marco-MiniLM-L-6-v2` (~80 MB ONNX) is cached in the same folder. FastEmbed loads cached models with `local_files_only=True` first and falls back to download only on a cache miss, so indexing and search run offline after setup.
 - On Recommended and Best presets, Ollama Vision inspects up to 2 retrieved page images directly for graphs, diagrams, and tables.
-- Data is stored locally in `data/library/` (per-PDF chunk metadata and vectors), `data/files/` (local PDF copies used by Vision page reading), and `data/index/` (FAISS index and embedding model metadata).
+- Data is stored locally in `data/index/library.db` (SQLite WAL documents, chunks, embeddings, and FTS5 BM25 index), `data/index/faiss.index` (`FAISS IndexIDMap2` keyed by SQLite chunk ID), and `data/files/` (local PDF copies used by Vision page reading and citation previews). Existing `v2.0.x` `data/library/` stores auto-migrate on first open.
 - **Upgrading from `v2.0.x` (PyTorch) to FastEmbed ONNX:** existing `v2.0.x` FAISS indexes built with `BAAI/bge-small-en-v1.5` remain compatible (no re-index required). Run `uninstall.ps1` if you want to remove the old Hugging Face PyTorch cache.
 - **Upgrading from `v1.x`:** delete `data\` (or run `uninstall.ps1` and pick option 1) and re-add your PDFs so vectors use `BAAI/bge-small-en-v1.5` and `data/files/` is populated for Vision.
 
@@ -106,11 +106,12 @@ flowchart LR
 <details>
 <summary><strong>CLI Usage & Sample Output</strong></summary>
 
-Index a single PDF or a folder of PDFs (per-page OCR runs automatically on scanned pages; pass `--no-ocr` to skip OCR):
+Index a single PDF or a folder of PDFs (per-page OCR runs automatically on scanned pages; unchanged files are skipped automatically via SHA-256 unless `--force` is passed; pass `--no-ocr` to skip OCR):
 
 ```powershell
 uv run local-pdf-rag index path\to\notes.pdf
 uv run local-pdf-rag index path\to\folder --no-ocr
+uv run local-pdf-rag index path\to\notes.pdf --force
 ```
 
 List indexed PDFs:

@@ -1,61 +1,33 @@
-"""Hybrid BM25 + FAISS retrieval using Reciprocal Rank Fusion (RRF)."""
+"""Hybrid SQLite FTS5 BM25 + FAISS retrieval using Reciprocal Rank Fusion (RRF)."""
 
 from __future__ import annotations
 
-import math
-import re
 import threading
 from pathlib import Path
 from typing import Literal, Protocol
 
-from rank_bm25 import BM25Okapi
-
 from local_pdf_rag.config import get_model_cache_dir
 from local_pdf_rag.ingest import Chunk
-from local_pdf_rag.store import SearchResult, VectorStore, _is_cache_miss_error
+from local_pdf_rag.store import (
+    STOPWORDS,
+    TOKEN_PATTERN,
+    SearchResult,
+    VectorStore,
+    _is_cache_miss_error,
+    tokenize,
+)
+
+__all__ = [
+    "CrossEncoderReranker",
+    "HybridRetriever",
+    "Reranker",
+    "RetrievalMode",
+    "STOPWORDS",
+    "TOKEN_PATTERN",
+    "tokenize",
+]
 
 RetrievalMode = Literal["semantic", "hybrid"]
-
-# Matches Unicode word tokens (including Greek/accents) and compound formulas (W_net, v^2, n-1).
-TOKEN_PATTERN = re.compile(
-    r"[^\W_]+(?:[._^/-][^\W_]+)*|[ΔσΩαβγθλμπρτφωΣΠ∫√±≈≠≤≥]"
-)
-
-# Common English stopwords stripped from standalone BM25 tokens so filler words
-# do not distort rankings. Sub-parts extracted from compound formulas keep symbols like "a".
-STOPWORDS = frozenset(
-    {
-        "a", "an", "and", "are", "as", "at", "be", "by", "do", "does",
-        "for", "from", "how", "in", "is", "it", "of", "on", "or", "that",
-        "the", "this", "to", "vs", "was", "what", "when", "where", "which",
-        "who", "why", "will", "with",
-    }
-)
-
-
-class _LuceneBM25(BM25Okapi):
-    """BM25Okapi with Lucene IDF: strictly positive on 1-chunk corpora, 0.0 on zero matches."""
-
-    def _calc_idf(self, nd: dict[str, int]) -> None:
-        for word, freq in nd.items():
-            self.idf[word] = math.log(1.0 + (self.corpus_size - freq + 0.5) / (freq + 0.5))
-
-
-def tokenize(text: str, remove_stopwords: bool = False) -> list[str]:
-    """Tokenize text while preserving formulas, Unicode/Greek symbols, and syllabus terms."""
-    lowered = text.lower()
-    raw_tokens = TOKEN_PATTERN.findall(lowered)
-    tokens: list[str] = []
-    for tok in raw_tokens:
-        is_compound = any(sep in tok for sep in ("_", "-", "^", "/", "."))
-        if remove_stopwords and not is_compound and tok in STOPWORDS:
-            continue
-        tokens.append(tok)
-        if is_compound:
-            parts = [p for p in re.split(r"[._^/-]+", tok) if p]
-            if len(parts) > 1:
-                tokens.extend(parts)
-    return tokens
 
 
 class Reranker(Protocol):
@@ -112,7 +84,7 @@ class CrossEncoderReranker:
 
 
 class HybridRetriever:
-    """Combines FAISS semantic search with Lucene BM25 keyword search via RRF."""
+    """Combines FAISS semantic search with SQLite FTS5 BM25 keyword search via RRF."""
 
     def __init__(
         self,
@@ -126,29 +98,6 @@ class HybridRetriever:
         self.rrf_k = rrf_k
         self.reranker = reranker
         self.last_rerank_error: str | None = None
-        self._cached_revision: int = -1
-        self._bm25: _LuceneBM25 | None = None
-        self._bm25_chunks: tuple[Chunk, ...] = ()
-
-    def _ensure_bm25(self) -> None:
-        """Rebuild the in-memory BM25 index only when the store changes."""
-        self.store.reload()
-        if self._cached_revision == self.store.revision:
-            return
-        chunks = self.store.chunks
-        self._bm25_chunks = chunks
-        self._cached_revision = self.store.revision
-        if not chunks:
-            self._bm25 = None
-            return
-        corpus = [
-            tokenize(f"{Path(chunk.source).stem} {chunk.text}", remove_stopwords=True)
-            for chunk in chunks
-        ]
-        if sum(len(doc) for doc in corpus) == 0:
-            self._bm25 = None
-            return
-        self._bm25 = _LuceneBM25(corpus)
 
     def _bm25_rank(
         self,
@@ -156,23 +105,8 @@ class HybridRetriever:
         allowed_sources: set[str] | None,
         limit: int,
     ) -> list[Chunk]:
-        self._ensure_bm25()
-        if self._bm25 is None or not self._bm25_chunks:
-            return []
-        query_tokens = tokenize(query, remove_stopwords=True) or tokenize(query)
-        if not query_tokens:
-            return []
-
-        scores = self._bm25.get_scores(query_tokens)
-        scored: list[tuple[float, int, Chunk]] = []
-        for idx, (chunk, score) in enumerate(zip(self._bm25_chunks, scores, strict=False)):
-            if score <= 0.0:
-                continue
-            if allowed_sources is not None and chunk.source not in allowed_sources:
-                continue
-            scored.append((float(score), -idx, chunk))
-        scored.sort(reverse=True)
-        return [item[2] for item in scored[:limit]]
+        sources = sorted(allowed_sources) if allowed_sources is not None else None
+        return self.store.search_bm25(query, top_k=limit, sources=sources)
 
     def retrieve(
         self,

@@ -95,3 +95,21 @@ def test_cli_handles_embedding_model_mismatch_without_traceback(capsys) -> None:
         assert cli.main(["list"]) == 1
 
     assert capsys.readouterr().out.strip() == "Error: models differ"
+
+
+@patch("local_pdf_rag.store.FastEmbedEmbedder", FakeEmbedder)
+def test_cli_index_skips_unchanged_pdf_and_force_reindexes(tmp_path: Path, capsys) -> None:
+    pdf_path = make_pdf(tmp_path / "notes.pdf", ["Momentum equals mass times velocity."])
+    data_dir = str(tmp_path / "store")
+
+    assert cli.main(["index", str(pdf_path), "--data-dir", data_dir]) == 0
+    assert "Indexed notes.pdf: 1 chunk(s)" in capsys.readouterr().out
+
+    assert cli.main(["index", str(pdf_path), "--data-dir", data_dir]) == 0
+    out = capsys.readouterr().out
+    assert "Skipped notes.pdf: unchanged" in out
+    assert "Warning:" not in out
+
+    assert cli.main(["index", str(pdf_path), "--force", "--data-dir", data_dir]) == 0
+    out_force = capsys.readouterr().out
+    assert "Indexed notes.pdf: 1 chunk(s)" in out_force

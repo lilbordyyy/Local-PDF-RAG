@@ -45,6 +45,11 @@ def _build_parser() -> argparse.ArgumentParser:
         action="store_true",
         help="Disable OCR fallback for scanned/image-only PDF pages.",
     )
+    index_parser.add_argument(
+        "--force",
+        action="store_true",
+        help="Re-index PDFs even when their SHA-256 hash is unchanged.",
+    )
 
     query_parser = subparsers.add_parser("query", help="Search indexed PDFs for matching chunks.")
     query_parser.add_argument("question", help="Search query text.")
@@ -135,10 +140,17 @@ def main(argv: Sequence[str] | None = None) -> int:
 
         existing = {entry["source"] for entry in store.list_pdfs()}
         total_chunks = 0
+        skipped = 0
         failed = 0
         with store.batch():
             for pdf_file in pdf_files:
                 try:
+                    if not args.force and store.is_pdf_unchanged(pdf_file):
+                        skipped += 1
+                        print(
+                            f"Skipped {pdf_file.name}: unchanged (pass --force to re-index)."
+                        )
+                        continue
                     if pdf_file.name in existing:
                         print(f"Note: replacing existing indexed PDF '{pdf_file.name}'")
                     count = store.add_pdf(
@@ -146,10 +158,15 @@ def main(argv: Sequence[str] | None = None) -> int:
                         chunk_size=args.chunk_size,
                         overlap=args.overlap,
                         enable_ocr=not args.no_ocr,
+                        force=args.force,
                     )
                 except Exception as exc:
                     failed += 1
                     print(f"Failed {pdf_file.name}: {exc}")
+                    continue
+                if store.last_add_skipped:
+                    skipped += 1
+                    print(f"Skipped {pdf_file.name}: unchanged (pass --force to re-index).")
                     continue
                 if count == 0:
                     print(
@@ -159,10 +176,13 @@ def main(argv: Sequence[str] | None = None) -> int:
                     print(f"Indexed {pdf_file.name}: {count} chunk(s)")
                 total_chunks += count
                 existing.add(pdf_file.name)
-        print(
-            f"Total indexed: {total_chunks} chunk(s) from {len(pdf_files) - failed} file(s)"
-            + (f" ({failed} failed)" if failed else "")
-        )
+        indexed_files = len(pdf_files) - failed - skipped
+        parts = [f"Total indexed: {total_chunks} chunk(s) from {indexed_files} file(s)"]
+        if skipped:
+            parts.append(f"({skipped} unchanged skipped)")
+        if failed:
+            parts.append(f"({failed} failed)")
+        print(" ".join(parts))
         return 1 if failed == len(pdf_files) else 0
 
     if args.command == "query":

@@ -1,20 +1,20 @@
-"""FastEmbed wrapper and persistent FAISS vector store."""
+"""FastEmbed wrapper and persistent SQLite WAL/FTS5 + FAISS IndexIDMap2 store."""
 
 from __future__ import annotations
 
 import hashlib
-import io
 import json
 import os
 import re
 import shutil
+import sqlite3
 import tempfile
 import threading
 import time
 import uuid
 from collections.abc import Callable
 from contextlib import contextmanager
-from dataclasses import asdict, dataclass
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Protocol
 
@@ -31,6 +31,63 @@ from local_pdf_rag.ingest import (
 )
 
 SAFE_ID_PATTERN = re.compile(r"^[A-Za-z0-9._-]+$")
+
+# Matches Unicode word tokens (including Greek/accents) and compound formulas (W_net, v^2, n-1).
+TOKEN_PATTERN = re.compile(
+    r"[^\W_]+(?:[._^/-][^\W_]+)*|[ΔδσΩαβγθλμπρτφωΣΠ∫√±≈≠≤≥]"
+)
+
+# Common English stopwords stripped from standalone BM25 tokens so filler words
+# do not distort rankings. Sub-parts extracted from compound formulas keep symbols like "a".
+STOPWORDS = frozenset(
+    {
+        "a", "an", "and", "are", "as", "at", "be", "by", "do", "does",
+        "for", "from", "how", "in", "is", "it", "of", "on", "or", "that",
+        "the", "this", "to", "vs", "was", "what", "when", "where", "which",
+        "who", "why", "will", "with",
+    }
+)
+
+_FTS_TOKENCHARS = "._^/-ΔδσΩαβγθλμπρτφωΣΠ∫√±≈≠≤≥"
+_SCHEMA_VERSION = "3"
+
+
+def tokenize(text: str, remove_stopwords: bool = False) -> list[str]:
+    """Tokenize text while preserving formulas, Unicode/Greek symbols, and syllabus terms."""
+    lowered = text.lower()
+    raw_tokens = TOKEN_PATTERN.findall(lowered)
+    tokens: list[str] = []
+    for tok in raw_tokens:
+        is_compound = any(sep in tok for sep in ("_", "-", "^", "/", "."))
+        if remove_stopwords and not is_compound and tok in STOPWORDS:
+            continue
+        tokens.append(tok)
+        if is_compound:
+            parts = [p for p in re.split(r"[._^/-]+", tok) if p]
+            if len(parts) > 1:
+                tokens.extend(parts)
+    return tokens
+
+
+def _build_fts_tokens(source: str, text: str) -> str:
+    """Pre-tokenize chunk text + filename stem for SQLite FTS5 indexing."""
+    return " ".join(tokenize(f"{Path(source).stem} {text}", remove_stopwords=True))
+
+
+def _build_fts_match_query(query: str) -> str:
+    """Build a strictly escaped FTS5 OR MATCH query safe for arbitrary punctuation."""
+    tokens = tokenize(query, remove_stopwords=True) or tokenize(query)
+    if not tokens:
+        return ""
+    unique_terms: list[str] = []
+    seen: set[str] = set()
+    for token in tokens:
+        if token in seen:
+            continue
+        seen.add(token)
+        escaped = token.replace('"', '""')
+        unique_terms.append(f'"{escaped}"')
+    return " OR ".join(unique_terms)
 
 
 class EmbeddingModelMismatchError(RuntimeError):
@@ -129,16 +186,6 @@ def _embed_text(chunk: Chunk) -> str:
     return f"{Path(chunk.source).stem}: {chunk.text}"
 
 
-def _atomic_write_text(path: Path, text: str) -> None:
-    _atomic_write_bytes(path, text.encode("utf-8"))
-
-
-def _save_npy_atomic(path: Path, array: np.ndarray) -> None:
-    buf = io.BytesIO()
-    np.save(buf, array)
-    _atomic_write_bytes(path, buf.getvalue())
-
-
 def _file_sig(path: Path) -> tuple[int, int] | None:
     try:
         stat = path.stat()
@@ -210,8 +257,19 @@ class SearchResult:
     score: float
 
 
+@dataclass(frozen=True)
+class _StagedDocument:
+    """In-memory staged document awaiting batch commit."""
+
+    source: str
+    safe_id: str
+    chunks: list[Chunk]
+    vectors: np.ndarray
+    sha256: str | None
+
+
 class VectorStore:
-    """Persistent FAISS store with lockfile, atomic writes, and safe page-range merging."""
+    """Persistent SQLite WAL + FTS5 and FAISS IndexIDMap2 store."""
 
     def __init__(self, data_dir: Path | str = "data", embedder: Embedder | None = None) -> None:
         self.data_dir = Path(data_dir)
@@ -222,29 +280,37 @@ class VectorStore:
         self.faiss_index_path = self.index_dir / "faiss.index"
         self.chunks_path = self.index_dir / "chunks.json"
         self.meta_path = self.index_dir / "meta.json"
+        self.db_path = self.index_dir / "library.db"
         self.lock_path = self.data_dir / ".store.lock"
         self.embedder: Embedder = embedder or FastEmbedEmbedder()
 
         self._manifest: dict[str, str] = {}
-        self._index: faiss.IndexFlatIP | None = None
-        self._chunks: list[Chunk] = []
+        self._index: faiss.IndexIDMap2 | None = None
         self._pdf_summaries: list[dict[str, str | int]] = []
-        self._source_indices: dict[str, list[int]] = {}
+        self._chunk_count: int = 0
         self._revision: int = 0
-        self._state_sig: tuple[tuple[int, int] | None, ...] = (None, None, None, None)
+        self._state_sig: tuple[tuple[int, int] | None, ...] = ()
         self._thread_lock = threading.RLock()
         self._lock_depth: int = 0
         self._batch_depth: int = 0
-        self._batch_pending: dict[str, str] = {}
-        self._batch_old_ids: list[str] = []
+        self._batch_pending: dict[str, _StagedDocument] = {}
         self._batch_staged_ids: list[str] = []
+        self._batch_old_ids: list[str] = []
+        self.last_add_skipped: bool = False
 
         self._load()
 
     @property
     def chunks(self) -> tuple[Chunk, ...]:
-        """Read-only view of all indexed chunks."""
-        return tuple(self._chunks)
+        """Read-only view of all indexed chunks queried from SQLite."""
+        self.reload()
+        if not self.db_path.exists():
+            return ()
+        with self._db_connect(readonly=True) as conn:
+            rows = conn.execute(
+                "SELECT chunk_id, source, page, text FROM chunks ORDER BY source, page, id"
+            ).fetchall()
+        return tuple(Chunk(str(r[0]), str(r[1]), int(r[2]), str(r[3])) for r in rows)
 
     @property
     def revision(self) -> int:
@@ -253,7 +319,7 @@ class VectorStore:
 
     @contextmanager
     def _write_lock(self):
-        """Cross-platform advisory lock protecting concurrent store mutations."""
+        """Cross-platform advisory lock keeping SQLite and FAISS index writes atomic."""
         with self._thread_lock:
             self._lock_depth += 1
             lock_file = None
@@ -275,7 +341,7 @@ class VectorStore:
                             except OSError:
                                 if time.monotonic() >= deadline:
                                     raise
-                                time.sleep(0.1)
+                                time.sleep(0.05)
                     else:
                         import fcntl
 
@@ -330,15 +396,95 @@ class VectorStore:
             return None
         return pdf_path
 
+    def _ensure_dirs(self) -> None:
+        self.files_dir.mkdir(parents=True, exist_ok=True)
+        self.index_dir.mkdir(parents=True, exist_ok=True)
+
+    @contextmanager
+    def _db_connect(self, *, readonly: bool = False):
+        """Open and deterministically close a SQLite WAL connection (safe on Windows)."""
+        if not readonly:
+            self.index_dir.mkdir(parents=True, exist_ok=True)
+        conn = sqlite3.connect(str(self.db_path), timeout=30.0)
+        try:
+            conn.execute("PRAGMA foreign_keys = ON")
+            conn.execute("PRAGMA busy_timeout = 30000")
+            if not readonly:
+                conn.execute("PRAGMA journal_mode = WAL")
+                conn.execute("PRAGMA synchronous = NORMAL")
+            yield conn
+            if not readonly:
+                conn.commit()
+        except Exception:
+            if not readonly:
+                conn.rollback()
+            raise
+        finally:
+            conn.close()
+
+    def _init_db(self, conn: sqlite3.Connection) -> None:
+        conn.executescript(
+            f"""
+            CREATE TABLE IF NOT EXISTS meta (
+                key TEXT PRIMARY KEY,
+                value TEXT NOT NULL
+            );
+            CREATE TABLE IF NOT EXISTS documents (
+                source TEXT PRIMARY KEY,
+                safe_id TEXT NOT NULL,
+                sha256 TEXT,
+                pages INTEGER NOT NULL DEFAULT 0
+            );
+            CREATE TABLE IF NOT EXISTS chunks (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                chunk_id TEXT NOT NULL UNIQUE,
+                source TEXT NOT NULL REFERENCES documents(source) ON DELETE CASCADE,
+                page INTEGER NOT NULL,
+                text TEXT NOT NULL,
+                fts_tokens TEXT NOT NULL,
+                embedding BLOB NOT NULL
+            );
+            CREATE INDEX IF NOT EXISTS chunks_source_page_idx ON chunks(source, page);
+            CREATE VIRTUAL TABLE IF NOT EXISTS chunks_fts USING fts5(
+                fts_tokens,
+                content='chunks',
+                content_rowid='id',
+                tokenize="unicode61 tokenchars '{_FTS_TOKENCHARS}'"
+            );
+            CREATE TRIGGER IF NOT EXISTS chunks_ai AFTER INSERT ON chunks BEGIN
+                INSERT INTO chunks_fts(rowid, fts_tokens)
+                VALUES (new.id, new.fts_tokens);
+            END;
+            CREATE TRIGGER IF NOT EXISTS chunks_ad AFTER DELETE ON chunks BEGIN
+                INSERT INTO chunks_fts(chunks_fts, rowid, fts_tokens)
+                VALUES ('delete', old.id, old.fts_tokens);
+            END;
+            CREATE TRIGGER IF NOT EXISTS chunks_au AFTER UPDATE OF fts_tokens ON chunks BEGIN
+                INSERT INTO chunks_fts(chunks_fts, rowid, fts_tokens)
+                VALUES ('delete', old.id, old.fts_tokens);
+                INSERT INTO chunks_fts(rowid, fts_tokens)
+                VALUES (new.id, new.fts_tokens);
+            END;
+            """
+        )
+        conn.execute(
+            "INSERT OR IGNORE INTO meta(key, value) VALUES ('schema_version', ?)",
+            (_SCHEMA_VERSION,),
+        )
+
+    def _wal_path(self) -> Path:
+        return Path(f"{self.db_path}-wal")
+
     def _current_state_sig(self) -> tuple[tuple[int, int] | None, ...]:
         return (
-            _file_sig(self.manifest_path),
-            _file_sig(self.chunks_path),
+            _file_sig(self.db_path),
+            _file_sig(self._wal_path()),
             _file_sig(self.faiss_index_path),
+            _file_sig(self.manifest_path),
             _file_sig(self.meta_path),
         )
 
-    def _read_manifest_dict(self) -> dict[str, str]:
+    def _read_legacy_manifest_dict(self) -> dict[str, str]:
         if not self.manifest_path.exists():
             return {}
         try:
@@ -359,7 +505,7 @@ class VectorStore:
             if SAFE_ID_PATTERN.match(str(v)) and ".." not in str(v)
         }
 
-    def _read_stored_embedding_model(self) -> str | None:
+    def _read_legacy_embedding_model(self) -> str | None:
         if not self.meta_path.exists():
             return None
         try:
@@ -371,13 +517,12 @@ class VectorStore:
         value = raw.get("embedding_model")
         return str(value) if value else None
 
-    def _check_embedding_model(self) -> None:
+    def _check_embedding_model(self, stored_model: str | None) -> None:
         if not self._manifest:
             return
         expected_model = getattr(self.embedder, "model_name", None)
         if not expected_model:
             return
-        stored_model = self._read_stored_embedding_model()
         if stored_model != expected_model:
             raise EmbeddingModelMismatchError(
                 f"Existing library was indexed with '{stored_model or 'unknown (v1.x)'}', "
@@ -385,8 +530,82 @@ class VectorStore:
                 "Re-index your PDFs (or remove data\\) before searching."
             )
 
+    def _migrate_legacy_store_if_needed(self) -> bool:
+        """Auto-migrate a legacy v2.0.x JSON/npy store into SQLite + IndexIDMap2 once."""
+        if not self.manifest_path.exists() or self.db_path.exists():
+            return False
+
+        legacy_manifest = self._read_legacy_manifest_dict()
+        legacy_model = self._read_legacy_embedding_model()
+        expected_model = getattr(self.embedder, "model_name", None)
+        if legacy_manifest and expected_model and legacy_model != expected_model:
+            raise EmbeddingModelMismatchError(
+                f"Existing library was indexed with '{legacy_model or 'unknown (v1.x)'}', "
+                f"but active embedder is '{expected_model}'. "
+                "Re-index your PDFs (or remove data\\) before searching."
+            )
+
+        if not legacy_manifest:
+            return False
+
+        with self._write_lock():
+            if self.db_path.exists():
+                return False
+            self._ensure_dirs()
+            with self._db_connect() as conn:
+                self._init_db(conn)
+                if legacy_model:
+                    conn.execute(
+                        "INSERT OR REPLACE INTO meta(key, value) VALUES ('embedding_model', ?)",
+                        (legacy_model,),
+                    )
+                for source in sorted(legacy_manifest):
+                    safe_id = legacy_manifest[source]
+                    meta_path = self._safe_library_path(safe_id, ".json")
+                    vec_path = self._safe_library_path(safe_id, ".npy")
+                    if meta_path is None or vec_path is None:
+                        continue
+                    if not meta_path.exists() or not vec_path.exists():
+                        continue
+                    try:
+                        meta = json.loads(meta_path.read_text(encoding="utf-8"))
+                        doc_chunks = [Chunk(**item) for item in meta["chunks"]]
+                        vectors = _normalize_vectors(np.load(vec_path))
+                    except (json.JSONDecodeError, KeyError, TypeError, ValueError, OSError):
+                        continue
+                    if len(doc_chunks) != vectors.shape[0] or not doc_chunks:
+                        continue
+                    sha256 = str(meta.get("sha256") or "") or None
+                    pages = len({chunk.page for chunk in doc_chunks})
+                    conn.execute(
+                        "INSERT OR REPLACE INTO documents(source, safe_id, sha256, pages) "
+                        "VALUES (?, ?, ?, ?)",
+                        (source, safe_id, sha256, pages),
+                    )
+                    conn.executemany(
+                        "INSERT INTO chunks "
+                        "(chunk_id, source, page, text, fts_tokens, embedding) "
+                        "VALUES (?, ?, ?, ?, ?, ?)",
+                        [
+                            (
+                                chunk.chunk_id,
+                                source,
+                                chunk.page,
+                                chunk.text,
+                                _build_fts_tokens(source, chunk.text),
+                                np.ascontiguousarray(vector, dtype=np.float32).tobytes(),
+                            )
+                            for chunk, vector in zip(doc_chunks, vectors, strict=False)
+                        ],
+                    )
+                conn.execute(
+                    "INSERT OR REPLACE INTO meta(key, value) VALUES ('migrated_legacy', '1')"
+                )
+            self._rebuild_index()
+        return True
+
     def reload(self, force: bool = False) -> bool:
-        """Reload store state from disk if manifest/chunks/index changed externally."""
+        """Reload lightweight store metadata and FAISS index if disk state changed."""
         sig = self._current_state_sig()
         if not force and sig == self._state_sig:
             return False
@@ -394,72 +613,258 @@ class VectorStore:
         return True
 
     def _load(self) -> None:
-        """Load persisted manifest, chunks metadata, and FAISS index safely."""
-        self._manifest = self._read_manifest_dict()
-        self._chunks = []
+        """Load lightweight document summaries and FAISS IndexIDMap2 without loading chunk text."""
+        self._migrate_legacy_store_if_needed()
+
+        self._manifest = {}
+        self._pdf_summaries = []
+        self._chunk_count = 0
         self._index = None
+        stored_model: str | None = None
+
+        if not self.db_path.exists():
+            self._revision += 1
+            self._state_sig = self._current_state_sig()
+            return
+
+        with self._db_connect(readonly=True) as conn:
+            doc_rows = conn.execute(
+                "SELECT d.source, d.safe_id, d.pages, COUNT(c.id) "
+                "FROM documents d LEFT JOIN chunks c ON c.source = d.source "
+                "GROUP BY d.source ORDER BY d.source"
+            ).fetchall()
+            meta_rows = conn.execute("SELECT key, value FROM meta").fetchall()
+            chunk_count_row = conn.execute("SELECT COUNT(*) FROM chunks").fetchone()
+
+        meta_map = {str(k): str(v) for k, v in meta_rows}
+        stored_model = meta_map.get("embedding_model") or self._read_legacy_embedding_model()
+        self._chunk_count = int(chunk_count_row[0]) if chunk_count_row else 0
+
+        for source, safe_id, pages, chunk_cnt in doc_rows:
+            src_str = str(source)
+            safe_str = str(safe_id)
+            if not SAFE_ID_PATTERN.match(safe_str) or ".." in safe_str:
+                continue
+            self._manifest[src_str] = safe_str
+            if int(chunk_cnt) > 0:
+                self._pdf_summaries.append(
+                    {
+                        "source": src_str,
+                        "chunks": int(chunk_cnt),
+                        "pages": int(pages),
+                    }
+                )
+
+        self._check_embedding_model(stored_model)
+
         needs_rebuild = False
-
-        if self.chunks_path.exists():
-            try:
-                raw_chunks = json.loads(self.chunks_path.read_text(encoding="utf-8"))
-                self._chunks = [Chunk(**item) for item in raw_chunks]
-            except (json.JSONDecodeError, KeyError, TypeError, ValueError, OSError):
-                self._chunks = []
+        if self._chunk_count > 0:
+            if self.faiss_index_path.exists():
+                try:
+                    raw_bytes = self.faiss_index_path.read_bytes()
+                    if raw_bytes:
+                        loaded = faiss.deserialize_index(
+                            np.frombuffer(raw_bytes, dtype=np.uint8)
+                        )
+                        if isinstance(loaded, faiss.IndexIDMap2):
+                            self._index = loaded
+                        else:
+                            needs_rebuild = True
+                    else:
+                        needs_rebuild = True
+                except (ValueError, RuntimeError, OSError):
+                    self._index = None
+                    needs_rebuild = True
+            else:
                 needs_rebuild = True
 
-        if self.faiss_index_path.exists():
-            try:
-                raw_bytes = self.faiss_index_path.read_bytes()
-                if raw_bytes:
-                    buf = np.frombuffer(raw_bytes, dtype=np.uint8)
-                    self._index = faiss.deserialize_index(buf)
-            except (ValueError, RuntimeError, OSError):
-                self._index = None
+            if self._index is not None and self._index.ntotal != self._chunk_count:
                 needs_rebuild = True
-
-        if self._index is not None and len(self._chunks) != self._index.ntotal:
-            needs_rebuild = True
-        elif self._index is None and self._manifest:
-            needs_rebuild = True
-
-        self._check_embedding_model()
 
         if needs_rebuild:
             with self._write_lock():
-                self._manifest = self._read_manifest_dict()
-                self._rebuild_index(self._manifest)
+                self._rebuild_index()
         else:
             self._revision += 1
 
         self._state_sig = self._current_state_sig()
-        self._refresh_pdf_summaries()
 
-    def _refresh_pdf_summaries(self) -> None:
-        """Compute sorted per-PDF chunk/page counts and index offsets in memory."""
-        chunk_counts: dict[str, int] = {}
-        page_sets: dict[str, set[int]] = {}
-        source_indices: dict[str, list[int]] = {}
-        for idx, chunk in enumerate(self._chunks):
-            src = chunk.source
-            if src not in self._manifest:
-                continue
-            chunk_counts[src] = chunk_counts.get(src, 0) + 1
-            page_sets.setdefault(src, set()).add(chunk.page)
-            source_indices.setdefault(src, []).append(idx)
-        self._source_indices = source_indices
-        self._pdf_summaries = [
-            {
-                "source": source,
-                "chunks": chunk_counts[source],
-                "pages": len(page_sets[source]),
-            }
-            for source in sorted(chunk_counts)
-        ]
+    def _remove_pdf_file(self, safe_id: str) -> None:
+        pdf_path = self._safe_files_path(safe_id, ".pdf")
+        if pdf_path is not None and pdf_path.exists():
+            pdf_path.unlink(missing_ok=True)
+
+    def _persist_index(self, index: faiss.IndexIDMap2) -> None:
+        """Atomically persist the FAISS IndexIDMap2 file."""
+        serialized = faiss.serialize_index(index).tobytes()
+        _atomic_write_bytes(self.faiss_index_path, serialized)
+
+    def _rebuild_index(self) -> None:
+        """Rebuild and persist FAISS IndexIDMap2 from SQLite chunk embedding BLOBs."""
+        self._ensure_dirs()
+        if not self.db_path.exists():
+            self._index = None
+            self._chunk_count = 0
+            self._revision += 1
+            return
+
+        with self._db_connect(readonly=True) as conn:
+            rows = conn.execute(
+                "SELECT id, embedding FROM chunks ORDER BY id"
+            ).fetchall()
+
+        if not rows:
+            self._index = None
+            self._chunk_count = 0
+            if self.faiss_index_path.exists():
+                self.faiss_index_path.unlink(missing_ok=True)
+            self._revision += 1
+            self._state_sig = self._current_state_sig()
+            return
+
+        ids = np.asarray([int(r[0]) for r in rows], dtype=np.int64)
+        vec_list = [np.frombuffer(r[1], dtype=np.float32) for r in rows]
+        matrix = np.ascontiguousarray(np.vstack(vec_list), dtype=np.float32)
+        index = faiss.IndexIDMap2(faiss.IndexFlatIP(matrix.shape[1]))
+        index.add_with_ids(matrix, ids)
+        self._persist_index(index)
+        self._index = index
+        self._chunk_count = len(rows)
+        self._revision += 1
+        self._state_sig = self._current_state_sig()
+
+    def _refresh_summaries_from_conn(self, conn: sqlite3.Connection) -> None:
+        doc_rows = conn.execute(
+            "SELECT d.source, d.safe_id, d.pages, COUNT(c.id) "
+            "FROM documents d LEFT JOIN chunks c ON c.source = d.source "
+            "GROUP BY d.source ORDER BY d.source"
+        ).fetchall()
+        chunk_count_row = conn.execute("SELECT COUNT(*) FROM chunks").fetchone()
+        self._manifest = {}
+        self._pdf_summaries = []
+        for source, safe_id, pages, chunk_cnt in doc_rows:
+            src_str = str(source)
+            self._manifest[src_str] = str(safe_id)
+            if int(chunk_cnt) > 0:
+                self._pdf_summaries.append(
+                    {"source": src_str, "chunks": int(chunk_cnt), "pages": int(pages)}
+                )
+        self._chunk_count = int(chunk_count_row[0]) if chunk_count_row else 0
+
+    def _apply_documents(self, staged_docs: list[_StagedDocument]) -> list[str]:
+        """Commit one or more documents in one SQLite transaction + one FAISS write."""
+        old_index_bytes = (
+            self.faiss_index_path.read_bytes() if self.faiss_index_path.exists() else None
+        )
+        old_index = self._index
+        old_manifest = dict(self._manifest)
+        old_summaries = list(self._pdf_summaries)
+        old_chunk_count = self._chunk_count
+        retired_safe_ids: list[str] = []
+
+        self._ensure_dirs()
+        try:
+            with self._db_connect() as conn:
+                self._init_db(conn)
+                embed_model = getattr(self.embedder, "model_name", None)
+                if embed_model:
+                    conn.execute(
+                        "INSERT OR REPLACE INTO meta(key, value) VALUES ('embedding_model', ?)",
+                        (str(embed_model),),
+                    )
+
+                ids_to_remove: list[int] = []
+                new_vectors_blocks: list[np.ndarray] = []
+                new_id_blocks: list[np.ndarray] = []
+
+                for doc in staged_docs:
+                    if len(doc.chunks) != doc.vectors.shape[0]:
+                        raise ValueError(f"Chunk/vector count mismatch for {doc.source}")
+                    existing_row = conn.execute(
+                        "SELECT safe_id FROM documents WHERE source = ?",
+                        (doc.source,),
+                    ).fetchone()
+                    if existing_row is not None and str(existing_row[0]) != doc.safe_id:
+                        retired_safe_ids.append(str(existing_row[0]))
+
+                    old_ids = [
+                        int(r[0])
+                        for r in conn.execute(
+                            "SELECT id FROM chunks WHERE source = ?", (doc.source,)
+                        )
+                    ]
+                    ids_to_remove.extend(old_ids)
+
+                    conn.execute("DELETE FROM documents WHERE source = ?", (doc.source,))
+                    conn.execute(
+                        "INSERT INTO documents(source, safe_id, sha256, pages) "
+                        "VALUES (?, ?, ?, ?)",
+                        (
+                            doc.source,
+                            doc.safe_id,
+                            doc.sha256,
+                            len({chunk.page for chunk in doc.chunks}),
+                        ),
+                    )
+                    inserted_ids: list[int] = []
+                    for chunk, vector in zip(doc.chunks, doc.vectors, strict=False):
+                        vec_f32 = np.ascontiguousarray(vector, dtype=np.float32)
+                        cursor = conn.execute(
+                            "INSERT INTO chunks "
+                            "(chunk_id, source, page, text, fts_tokens, embedding) "
+                            "VALUES (?, ?, ?, ?, ?, ?)",
+                            (
+                                chunk.chunk_id,
+                                doc.source,
+                                chunk.page,
+                                chunk.text,
+                                _build_fts_tokens(doc.source, chunk.text),
+                                vec_f32.tobytes(),
+                            ),
+                        )
+                        inserted_ids.append(int(cursor.lastrowid))
+                    new_vectors_blocks.append(np.ascontiguousarray(doc.vectors, dtype=np.float32))
+                    new_id_blocks.append(np.asarray(inserted_ids, dtype=np.int64))
+
+                dim = new_vectors_blocks[0].shape[1]
+                if self._index is None or self._index.d != dim:
+                    self._index = faiss.IndexIDMap2(faiss.IndexFlatIP(dim))
+                elif ids_to_remove:
+                    self._index.remove_ids(np.asarray(ids_to_remove, dtype=np.int64))
+
+                combined_vecs = np.ascontiguousarray(
+                    np.vstack(new_vectors_blocks), dtype=np.float32
+                )
+                combined_ids = np.concatenate(new_id_blocks)
+                self._index.add_with_ids(combined_vecs, combined_ids)
+                self._persist_index(self._index)
+                self._refresh_summaries_from_conn(conn)
+        except Exception:
+            if old_index_bytes is not None:
+                _atomic_write_bytes(self.faiss_index_path, old_index_bytes)
+                try:
+                    self._index = faiss.deserialize_index(
+                        np.frombuffer(old_index_bytes, dtype=np.uint8)
+                    )
+                except (ValueError, RuntimeError):
+                    self._index = old_index
+            else:
+                if self.faiss_index_path.exists():
+                    self.faiss_index_path.unlink(missing_ok=True)
+                self._index = None
+            self._manifest = old_manifest
+            self._pdf_summaries = old_summaries
+            self._chunk_count = old_chunk_count
+            self._state_sig = self._current_state_sig()
+            raise
+
+        self._revision += 1
+        self._state_sig = self._current_state_sig()
+        return retired_safe_ids
 
     @contextmanager
     def batch(self):
-        """Defer FAISS index rebuild and manifest commit until the outer block exits."""
+        """Defer SQLite commit and FAISS index persistence until the outer block exits."""
         self._batch_depth += 1
         try:
             yield
@@ -470,202 +875,64 @@ class VectorStore:
                 active_ids = set(self._manifest.values())
                 for pending_id in self._batch_staged_ids:
                     if pending_id not in active_ids:
-                        self._remove_library_files(pending_id)
+                        self._remove_pdf_file(pending_id)
                 self._batch_staged_ids.clear()
             raise
         finally:
             self._batch_depth -= 1
             if self._batch_depth == 0:
-                pending = dict(self._batch_pending)
+                pending = list(self._batch_pending.values())
                 old_ids = list(self._batch_old_ids)
                 self._batch_pending.clear()
                 self._batch_old_ids.clear()
                 if pending:
                     try:
                         with self._write_lock():
-                            disk_manifest = self._read_manifest_dict()
-                            new_manifest = dict(disk_manifest)
-                            new_manifest.update(pending)
-                            appended = False
-                            if (
-                                not old_ids
-                                and self._index is not None
-                                and len(self._chunks) == self._index.ntotal
-                                and disk_manifest == self._manifest
-                                and not any(src in disk_manifest for src in pending)
-                            ):
-                                added_chunks: list[Chunk] = []
-                                added_blocks: list[np.ndarray] = []
-                                dims_ok = True
-                                for source in sorted(pending):
-                                    safe_id = pending[source]
-                                    meta_path = self._safe_library_path(safe_id, ".json")
-                                    vec_path = self._safe_library_path(safe_id, ".npy")
-                                    if (
-                                        meta_path is None
-                                        or vec_path is None
-                                        or not meta_path.exists()
-                                        or not vec_path.exists()
-                                    ):
-                                        dims_ok = False
-                                        break
-                                    meta = json.loads(meta_path.read_text(encoding="utf-8"))
-                                    doc_chunks = [Chunk(**item) for item in meta["chunks"]]
-                                    doc_vectors = _normalize_vectors(np.load(vec_path))
-                                    if (
-                                        len(doc_chunks) != doc_vectors.shape[0]
-                                        or doc_vectors.shape[1] != self._index.d
-                                    ):
-                                        dims_ok = False
-                                        break
-                                    added_chunks.extend(doc_chunks)
-                                    added_blocks.append(doc_vectors)
-                                if dims_ok and added_blocks:
-                                    added_matrix = np.ascontiguousarray(
-                                        np.vstack(added_blocks), dtype=np.float32
-                                    )
-                                    self._append_to_index(added_chunks, added_matrix)
-                                    appended = True
-                            if not appended:
-                                self._rebuild_index(new_manifest)
-                            self._commit_manifest(new_manifest)
-                            active_ids = set(new_manifest.values())
-                            for old_id in old_ids:
-                                if old_id not in active_ids:
-                                    self._remove_library_files(old_id)
+                            self.reload()
+                            retired = self._apply_documents(pending)
+                            active_ids = set(self._manifest.values())
+                            for stale_id in (*old_ids, *retired, *self._batch_staged_ids):
+                                if stale_id not in active_ids:
+                                    self._remove_pdf_file(stale_id)
                         self._batch_staged_ids.clear()
                     except Exception:
                         active_ids = set(self._manifest.values())
                         for pending_id in self._batch_staged_ids:
                             if pending_id not in active_ids:
-                                self._remove_library_files(pending_id)
+                                self._remove_pdf_file(pending_id)
                         self._batch_staged_ids.clear()
                         raise
-
-    def _ensure_dirs(self) -> None:
-        self.library_dir.mkdir(parents=True, exist_ok=True)
-        self.files_dir.mkdir(parents=True, exist_ok=True)
-        self.index_dir.mkdir(parents=True, exist_ok=True)
-
-    def _remove_library_files(self, safe_id: str) -> None:
-        for suffix in (".json", ".npy"):
-            path = self._safe_library_path(safe_id, suffix)
-            if path is not None and path.exists():
-                path.unlink()
-        pdf_path = self._safe_files_path(safe_id, ".pdf")
-        if pdf_path is not None and pdf_path.exists():
-            pdf_path.unlink()
-
-    def _persist_index(self, index: faiss.IndexFlatIP, chunks: list[Chunk]) -> None:
-        """Atomically persist the FAISS index, compact chunks JSON, and model metadata."""
-        serialized = faiss.serialize_index(index).tobytes()
-        _atomic_write_bytes(self.faiss_index_path, serialized)
-        _atomic_write_text(
-            self.chunks_path,
-            json.dumps([asdict(chunk) for chunk in chunks], separators=(",", ":")),
-        )
-        embed_model = getattr(self.embedder, "model_name", None)
-        if embed_model:
-            _atomic_write_text(
-                self.meta_path,
-                json.dumps({"embedding_model": str(embed_model)}, indent=2),
-            )
-
-    def _append_to_index(self, new_chunks: list[Chunk], new_vectors: np.ndarray) -> None:
-        """Incrementally append new chunks/vectors to the loaded FAISS index and persist."""
-        if self._index is None:
-            raise RuntimeError("Cannot append to an uninitialized FAISS index.")
-        vectors = np.ascontiguousarray(new_vectors, dtype=np.float32)
-        self._index.add(vectors)
-        updated_chunks = [*self._chunks, *new_chunks]
-        try:
-            self._persist_index(self._index, updated_chunks)
-        except Exception:
-            self._load()
-            raise
-        self._chunks = updated_chunks
-        self._revision += 1
-        self._refresh_pdf_summaries()
-
-    def _rebuild_index(self, manifest: dict[str, str]) -> None:
-        """Rebuild and atomically persist the unified FAISS index and chunk list."""
-        self._ensure_dirs()
-        all_chunks: list[Chunk] = []
-        embedding_blocks: list[np.ndarray] = []
-
-        for source in sorted(manifest):
-            safe_id = manifest[source]
-            meta_path = self._safe_library_path(safe_id, ".json")
-            vec_path = self._safe_library_path(safe_id, ".npy")
-            if meta_path is None or vec_path is None:
-                continue
-            if not meta_path.exists() or not vec_path.exists():
-                continue
-
-            meta = json.loads(meta_path.read_text(encoding="utf-8"))
-            doc_chunks = [Chunk(**item) for item in meta["chunks"]]
-            doc_vectors = _normalize_vectors(np.load(vec_path))
-            if len(doc_chunks) != doc_vectors.shape[0]:
-                raise ValueError(f"Chunk/vector count mismatch for {source}")
-
-            all_chunks.extend(doc_chunks)
-            embedding_blocks.append(doc_vectors)
-
-        if not embedding_blocks:
-            self._index = None
-            self._chunks = []
-            self._revision += 1
-            if self.faiss_index_path.exists():
-                self.faiss_index_path.unlink()
-            if self.meta_path.exists():
-                self.meta_path.unlink()
-            _atomic_write_text(self.chunks_path, "[]")
-            self._refresh_pdf_summaries()
-            return
-
-        matrix = np.ascontiguousarray(np.vstack(embedding_blocks), dtype=np.float32)
-        index = faiss.IndexFlatIP(matrix.shape[1])
-        index.add(matrix)
-
-        self._persist_index(index, all_chunks)
-
-        self._index = index
-        self._chunks = all_chunks
-        self._revision += 1
-        self._refresh_pdf_summaries()
-
-    def _commit_manifest(self, manifest: dict[str, str]) -> None:
-        self._ensure_dirs()
-        _atomic_write_text(
-            self.manifest_path,
-            json.dumps(manifest, indent=2, sort_keys=True),
-        )
-        self._manifest = dict(manifest)
-        self._state_sig = self._current_state_sig()
-        self._refresh_pdf_summaries()
 
     def _load_existing_entry(
         self,
         source: str,
     ) -> tuple[list[Chunk], np.ndarray, str | None] | None:
-        safe_id = self._batch_pending.get(source) or self._manifest.get(source)
-        if not safe_id:
+        staged = self._batch_pending.get(source)
+        if staged is not None:
+            return staged.chunks, staged.vectors, staged.sha256
+        if not self.db_path.exists():
             return None
-        meta_path = self._safe_library_path(safe_id, ".json")
-        vec_path = self._safe_library_path(safe_id, ".npy")
-        if meta_path is None or vec_path is None:
+        with self._db_connect(readonly=True) as conn:
+            doc_row = conn.execute(
+                "SELECT sha256 FROM documents WHERE source = ?", (source,)
+            ).fetchone()
+            if doc_row is None:
+                return None
+            rows = conn.execute(
+                "SELECT chunk_id, source, page, text, embedding "
+                "FROM chunks WHERE source = ? ORDER BY page, id",
+                (source,),
+            ).fetchall()
+        if not rows:
             return None
-        if not meta_path.exists() or not vec_path.exists():
-            return None
-        meta = json.loads(meta_path.read_text(encoding="utf-8"))
-        chunks = [Chunk(**item) for item in meta["chunks"]]
-        vectors = _normalize_vectors(np.load(vec_path))
-        if len(chunks) != vectors.shape[0]:
-            return None
-        raw_sha = meta.get("sha256")
+        chunks = [Chunk(str(r[0]), str(r[1]), int(r[2]), str(r[3])) for r in rows]
+        vectors = _normalize_vectors(
+            np.vstack([np.frombuffer(r[4], dtype=np.float32) for r in rows])
+        )
+        raw_sha = doc_row[0]
         return chunks, vectors, (str(raw_sha) if raw_sha else None)
 
-    def _write_entry_and_commit(
+    def _stage_or_commit(
         self,
         source: str,
         chunks: list[Chunk],
@@ -674,26 +941,12 @@ class VectorStore:
         pdf_sha256: str | None = None,
     ) -> int:
         safe_id = _make_safe_id(source)
-        meta_path = self._safe_library_path(safe_id, ".json")
-        vec_path = self._safe_library_path(safe_id, ".npy")
         stored_pdf_path = self._safe_files_path(safe_id, ".pdf")
-        if meta_path is None or vec_path is None or stored_pdf_path is None:
+        if stored_pdf_path is None:
             raise ValueError(f"Unsafe library identifier generated for: {source}")
 
-        pages = sorted({chunk.page for chunk in chunks})
-        meta: dict[str, object] = {
-            "source": source,
-            "pages": pages,
-            "chunks": [asdict(chunk) for chunk in chunks],
-        }
-        if pdf_sha256:
-            meta["sha256"] = pdf_sha256
-
         old_id = self._manifest.get(source)
-        _atomic_write_text(meta_path, json.dumps(meta, indent=2))
-        _save_npy_atomic(vec_path, vectors)
-
-        # Keep a streamed local PDF copy so Vision mode can render pages on demand.
+        # Keep a streamed local PDF copy so Vision mode and citation previews render on demand.
         if source_pdf_path is not None and source_pdf_path.exists():
             _atomic_copy_file(source_pdf_path, stored_pdf_path)
         elif old_id is not None:
@@ -701,40 +954,50 @@ class VectorStore:
             if old_pdf_path is not None and old_pdf_path.exists():
                 _atomic_copy_file(old_pdf_path, stored_pdf_path)
 
+        staged = _StagedDocument(
+            source=source,
+            safe_id=safe_id,
+            chunks=chunks,
+            vectors=vectors,
+            sha256=pdf_sha256,
+        )
+
         if self._batch_depth > 0:
             if source in self._batch_pending:
-                self._batch_old_ids.append(self._batch_pending[source])
-            self._batch_pending[source] = safe_id
+                self._batch_old_ids.append(self._batch_pending[source].safe_id)
+            self._batch_pending[source] = staged
             self._batch_staged_ids.append(safe_id)
             if old_id is not None and old_id != safe_id:
                 self._batch_old_ids.append(old_id)
             return len(chunks)
 
-        new_manifest = dict(self._manifest)
-        new_manifest[source] = safe_id
-
-        # Commit FAISS index + chunks.json BEFORE swapping manifest.json so readers never
-        # observe a new manifest pointing at an old index.
         try:
-            if (
-                old_id is None
-                and source not in self._manifest
-                and self._index is not None
-                and len(self._chunks) == self._index.ntotal
-                and vectors.shape[1] == self._index.d
-            ):
-                self._append_to_index(chunks, vectors)
-            else:
-                self._rebuild_index(new_manifest)
-            self._commit_manifest(new_manifest)
+            retired = self._apply_documents([staged])
         except Exception:
             if safe_id not in set(self._manifest.values()):
-                self._remove_library_files(safe_id)
+                self._remove_pdf_file(safe_id)
             raise
 
-        if old_id is not None and old_id != safe_id:
-            self._remove_library_files(old_id)
+        active_ids = set(self._manifest.values())
+        for stale_id in (*retired, *( [old_id] if old_id else [] )):
+            if stale_id not in active_ids:
+                self._remove_pdf_file(stale_id)
         return len(chunks)
+
+    def is_pdf_unchanged(self, pdf_path: Path | str) -> bool:
+        """Return True when pdf_path matches the indexed SHA-256 for its filename."""
+        path = Path(pdf_path)
+        if not path.is_file():
+            return False
+        self.reload()
+        if path.name not in self._manifest or not self.db_path.exists():
+            return False
+        digest = _sha256_file(path)
+        with self._db_connect(readonly=True) as conn:
+            row = conn.execute(
+                "SELECT sha256 FROM documents WHERE source = ?", (path.name,)
+            ).fetchone()
+        return row is not None and row[0] == digest
 
     def add_pdf(
         self,
@@ -746,9 +1009,31 @@ class VectorStore:
         ocr_scale: float = 1.5,
         ocr_progress_cb: ProgressCallback | None = None,
         stage_cb: Callable[[str], None] | None = None,
+        force: bool = False,
     ) -> int:
         """Ingest a PDF file (or merge a page range into an existing entry)."""
+        self.last_add_skipped = False
         path = Path(pdf_path)
+        if not path.exists() or not path.is_file():
+            raise FileNotFoundError(f"PDF file not found: {path}")
+
+        new_sha256 = _sha256_file(path)
+        if page_range is None and not force:
+            self.reload()
+            staged = self._batch_pending.get(path.name)
+            if staged is not None and staged.sha256 == new_sha256:
+                self.last_add_skipped = True
+                return 0
+            if path.name in self._manifest and self.db_path.exists():
+                with self._db_connect(readonly=True) as conn:
+                    row = conn.execute(
+                        "SELECT sha256 FROM documents WHERE source = ?",
+                        (path.name,),
+                    ).fetchone()
+                if row is not None and row[0] == new_sha256:
+                    self.last_add_skipped = True
+                    return 0
+
         new_chunks = ingest_pdf(
             path,
             chunk_size=chunk_size,
@@ -761,7 +1046,6 @@ class VectorStore:
         if not new_chunks:
             return 0
 
-        new_sha256 = _sha256_file(path)
         if stage_cb is not None:
             stage_cb("Building embeddings & saving index...")
 
@@ -784,7 +1068,7 @@ class VectorStore:
 
             existing = self._load_existing_entry(path.name)
             if existing is None:
-                return self._write_entry_and_commit(
+                return self._stage_or_commit(
                     path.name,
                     new_chunks,
                     new_vectors,
@@ -813,7 +1097,7 @@ class VectorStore:
                 np.vstack([pair[1] for pair in combined_pairs]),
                 dtype=np.float32,
             )
-            self._write_entry_and_commit(
+            self._stage_or_commit(
                 path.name,
                 merged_chunks,
                 merged_vectors,
@@ -844,7 +1128,7 @@ class VectorStore:
         with self._write_lock():
             self.reload()
             self._ensure_dirs()
-            return self._write_entry_and_commit(
+            return self._stage_or_commit(
                 source,
                 chunks,
                 vectors,
@@ -853,24 +1137,102 @@ class VectorStore:
             )
 
     def delete_pdf(self, source: str) -> bool:
-        """Remove a PDF and its vectors from the library and rebuild the index."""
+        """Remove a PDF in O(deleted) using IndexIDMap2.remove_ids() and SQLite CASCADE."""
         with self._write_lock():
             self.reload()
-            if source not in self._manifest:
+            if source not in self._manifest or not self.db_path.exists():
                 return False
 
-            new_manifest = dict(self._manifest)
-            safe_id = new_manifest.pop(source)
+            safe_id = self._manifest[source]
+            old_index_bytes = (
+                self.faiss_index_path.read_bytes() if self.faiss_index_path.exists() else None
+            )
+            old_index = self._index
+            old_manifest = dict(self._manifest)
+            old_summaries = list(self._pdf_summaries)
+            old_chunk_count = self._chunk_count
 
-            self._rebuild_index(new_manifest)
-            self._commit_manifest(new_manifest)
-            self._remove_library_files(safe_id)
+            try:
+                with self._db_connect() as conn:
+                    old_ids = [
+                        int(r[0])
+                        for r in conn.execute(
+                            "SELECT id FROM chunks WHERE source = ?", (source,)
+                        )
+                    ]
+                    conn.execute("DELETE FROM documents WHERE source = ?", (source,))
+                    if self._index is not None and old_ids:
+                        self._index.remove_ids(np.asarray(old_ids, dtype=np.int64))
+                    if self._index is None or self._index.ntotal == 0:
+                        self._index = None
+                        if self.faiss_index_path.exists():
+                            self.faiss_index_path.unlink(missing_ok=True)
+                    else:
+                        self._persist_index(self._index)
+                    self._refresh_summaries_from_conn(conn)
+            except Exception:
+                if old_index_bytes is not None:
+                    _atomic_write_bytes(self.faiss_index_path, old_index_bytes)
+                    try:
+                        self._index = faiss.deserialize_index(
+                            np.frombuffer(old_index_bytes, dtype=np.uint8)
+                        )
+                    except (ValueError, RuntimeError):
+                        self._index = old_index
+                self._manifest = old_manifest
+                self._pdf_summaries = old_summaries
+                self._chunk_count = old_chunk_count
+                self._state_sig = self._current_state_sig()
+                raise
+
+            self._remove_pdf_file(safe_id)
+            self._revision += 1
+            self._state_sig = self._current_state_sig()
             return True
 
     def list_pdfs(self) -> list[dict[str, str | int]]:
         """Return sorted summary entries for all indexed PDFs from in-memory metadata."""
         self.reload()
         return [dict(item) for item in self._pdf_summaries]
+
+    def search_bm25(
+        self,
+        query: str,
+        top_k: int = 20,
+        sources: list[str] | None = None,
+    ) -> list[Chunk]:
+        """Rank chunks via SQLite FTS5 BM25 with optional SQL source filtering."""
+        self.reload()
+        if top_k <= 0 or not query.strip() or not self.db_path.exists() or self._chunk_count == 0:
+            return []
+        if sources is not None and len(sources) == 0:
+            return []
+
+        match_query = _build_fts_match_query(query)
+        if not match_query:
+            return []
+
+        sql = (
+            "SELECT c.chunk_id, c.source, c.page, c.text "
+            "FROM chunks_fts "
+            "JOIN chunks c ON c.id = chunks_fts.rowid "
+            "WHERE chunks_fts MATCH ?"
+        )
+        params: list[object] = [match_query]
+        if sources is not None:
+            unique_sources = sorted(set(sources))
+            placeholders = ",".join("?" for _ in unique_sources)
+            sql += f" AND c.source IN ({placeholders})"
+            params.extend(unique_sources)
+        sql += " ORDER BY bm25(chunks_fts), c.id LIMIT ?"
+        params.append(top_k)
+
+        with self._db_connect(readonly=True) as conn:
+            try:
+                rows = conn.execute(sql, params).fetchall()
+            except sqlite3.OperationalError:
+                return []
+        return [Chunk(str(r[0]), str(r[1]), int(r[2]), str(r[3])) for r in rows]
 
     def search(
         self,
@@ -885,6 +1247,7 @@ class VectorStore:
             or self._index.ntotal == 0
             or top_k <= 0
             or not query.strip()
+            or not self.db_path.exists()
         ):
             return []
 
@@ -898,11 +1261,14 @@ class VectorStore:
             allowed_sources = None
 
         if allowed_sources is not None:
-            allowed_ids = [
-                idx
-                for src in allowed_sources
-                for idx in self._source_indices.get(src, ())
-            ]
+            sorted_sources = sorted(allowed_sources)
+            placeholders = ",".join("?" for _ in sorted_sources)
+            with self._db_connect(readonly=True) as conn:
+                id_rows = conn.execute(
+                    f"SELECT id FROM chunks WHERE source IN ({placeholders})",
+                    sorted_sources,
+                ).fetchall()
+            allowed_ids = [int(r[0]) for r in id_rows]
             if not allowed_ids:
                 return []
             query_vec = _normalize_vectors(self.embedder.embed([query]))
@@ -915,12 +1281,27 @@ class VectorStore:
             k = min(top_k, self._index.ntotal)
             scores, indices = self._index.search(query_vec, k)
 
-        results: list[SearchResult] = []
-        for score, idx in zip(scores[0], indices[0], strict=False):
-            if idx < 0:
-                continue
-            chunk = self._chunks[int(idx)]
-            results.append(SearchResult(chunk=chunk, score=float(score)))
-            if len(results) >= top_k:
-                break
-        return results
+        ordered_hits: list[tuple[int, float]] = [
+            (int(idx), float(score))
+            for score, idx in zip(scores[0], indices[0], strict=False)
+            if idx >= 0
+        ][:top_k]
+        if not ordered_hits:
+            return []
+
+        hit_ids = [hit_id for hit_id, _ in ordered_hits]
+        placeholders = ",".join("?" for _ in hit_ids)
+        with self._db_connect(readonly=True) as conn:
+            chunk_rows = conn.execute(
+                f"SELECT id, chunk_id, source, page, text FROM chunks WHERE id IN ({placeholders})",
+                hit_ids,
+            ).fetchall()
+        chunk_by_id = {
+            int(r[0]): Chunk(str(r[1]), str(r[2]), int(r[3]), str(r[4]))
+            for r in chunk_rows
+        }
+        return [
+            SearchResult(chunk=chunk_by_id[hit_id], score=score)
+            for hit_id, score in ordered_hits
+            if hit_id in chunk_by_id
+        ]

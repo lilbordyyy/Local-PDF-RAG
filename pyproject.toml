@@ -13,7 +13,6 @@ dependencies = [
     "fastembed>=0.8.0",
     "faiss-cpu>=1.9",
     "numpy>=1.26",
-    "rank-bm25>=0.2.2",
     "streamlit>=1.40",
     "rapidocr-onnxruntime>=1.4",
     "pymupdf>=2.3",

@@ -37,6 +37,163 @@ def test_add_search_and_persist_across_reload(tmp_path: Path) -> None:
     assert results[0].score > results[1].score
 
 
+def test_sqlite_fts_and_idmap_persistence(tmp_path: Path) -> None:
+    import sqlite3
+
+    import faiss
+
+    from local_pdf_rag.ingest import Chunk
+
+    pdf_path = make_pdf(
+        tmp_path / "formula.pdf",
+        ["W_net = delta KE, v^2 = u^2 + 2as, n-1."],
+    )
+    data_dir = tmp_path / "store"
+    store = VectorStore(data_dir=data_dir, embedder=FakeEmbedder())
+    assert store.add_pdf(pdf_path) == 1
+    assert (
+        store.add_chunks(
+            "unicode_math.pdf",
+            [
+                Chunk(
+                    "unicode_math.pdf::p1::c0",
+                    "unicode_math.pdf",
+                    1,
+                    "Uncertainty Δx, standard deviation σ, resistance Ω, √x ± 1 ≥ 0.",
+                )
+            ],
+        )
+        == 1
+    )
+
+    db_path = data_dir / "index" / "library.db"
+    assert db_path.is_file()
+    assert not (data_dir / "index" / "chunks.json").exists()
+    assert not (data_dir / "library").exists()
+    assert isinstance(store._index, faiss.IndexIDMap2)
+
+    conn = sqlite3.connect(db_path)
+    try:
+        journal_mode = conn.execute("PRAGMA journal_mode").fetchone()[0]
+        assert str(journal_mode).lower() == "wal"
+        assert conn.execute("SELECT COUNT(*) FROM documents").fetchone()[0] == 2
+        assert conn.execute("SELECT COUNT(*) FROM chunks").fetchone()[0] == 2
+        assert conn.execute(
+            "SELECT COUNT(*) FROM chunks_fts WHERE chunks_fts MATCH '\"w_net\"'"
+        ).fetchone()[0] == 1
+    finally:
+        conn.close()
+
+    reloaded = VectorStore(data_dir=data_dir, embedder=FakeEmbedder())
+    assert isinstance(reloaded._index, faiss.IndexIDMap2)
+    for query in ("W_net", "net", "v^2", "n-1"):
+        hits = reloaded.search_bm25(query, top_k=5)
+        assert hits and hits[0].source == "formula.pdf", f"Missed FTS5 match for {query!r}"
+    for query in ("Δx", "σ", "Ω", "√", "±", "≥"):
+        hits = reloaded.search_bm25(query, top_k=5)
+        assert hits and hits[0].source == "unicode_math.pdf", f"Missed FTS5 match for {query!r}"
+    for tricky in (
+        '" * - : (NEAR) NOT AND OR ^ [] \\',
+        '"""',
+        "NEAR/3 (foo OR NOT bar*)",
+        "a:b -c +d",
+    ):
+        assert isinstance(reloaded.search_bm25(tricky, top_k=5), list)
+
+
+def test_unchanged_pdf_is_skipped_unless_forced(tmp_path: Path) -> None:
+    from unittest.mock import patch
+
+    pdf_path = make_pdf(tmp_path / "notes.pdf", ["Unchanged PDF content."])
+    store = VectorStore(data_dir=tmp_path / "store", embedder=FakeEmbedder())
+    assert store.add_pdf(pdf_path) == 1
+    assert store.is_pdf_unchanged(pdf_path) is True
+
+    with patch.object(store.embedder, "embed", wraps=store.embedder.embed) as mock_embed:
+        assert store.add_pdf(pdf_path) == 0
+        assert store.last_add_skipped is True
+        mock_embed.assert_not_called()
+        assert store.add_pdf(pdf_path, force=True) == 1
+        assert store.last_add_skipped is False
+
+
+def test_delete_and_replace_use_idmap_without_full_rebuild(tmp_path: Path) -> None:
+    from unittest.mock import patch
+
+    pdf_a = make_pdf(tmp_path / "a.pdf", ["Alpha mechanics equations."])
+    pdf_b = make_pdf(tmp_path / "b.pdf", ["Beta optics refraction."])
+    data_dir = tmp_path / "store"
+    store = VectorStore(data_dir=data_dir, embedder=FakeEmbedder())
+    store.add_pdf(pdf_a)
+    store.add_pdf(pdf_b)
+
+    with patch.object(store, "_rebuild_index", wraps=store._rebuild_index) as mock_rebuild:
+        make_pdf(pdf_a, ["Updated alpha thermodynamics equations."])
+        assert store.add_pdf(pdf_a) == 1
+        assert store.delete_pdf("b.pdf") is True
+
+    mock_rebuild.assert_not_called()
+    assert store.list_pdfs() == [{"source": "a.pdf", "chunks": 1, "pages": 1}]
+    assert store.search_bm25("Beta", top_k=5) == []
+    assert store.search_bm25("thermodynamics", top_k=5)[0].source == "a.pdf"
+
+
+def test_legacy_v2_store_auto_migrates_to_sqlite_and_idmap2(tmp_path: Path) -> None:
+    import json
+
+    import faiss
+
+    data_dir = tmp_path / "store"
+    lib_dir = data_dir / "library"
+    idx_dir = data_dir / "index"
+    lib_dir.mkdir(parents=True)
+    idx_dir.mkdir(parents=True)
+
+    embedder = FakeEmbedder()
+    vec = embedder.embed(["legacy: Legacy momentum conservation text."])
+    safe_id = "legacy_1234abcd_5678ef90"
+    (lib_dir / f"{safe_id}.json").write_text(
+        json.dumps(
+            {
+                "source": "legacy.pdf",
+                "pages": [1],
+                "sha256": "deadbeef",
+                "chunks": [
+                    {
+                        "chunk_id": "legacy.pdf::p1::c0",
+                        "source": "legacy.pdf",
+                        "page": 1,
+                        "text": "Legacy momentum conservation text.",
+                    }
+                ],
+            }
+        ),
+        encoding="utf-8",
+    )
+    np.save(lib_dir / f"{safe_id}.npy", vec)
+    (lib_dir / "manifest.json").write_text(
+        json.dumps({"legacy.pdf": safe_id}), encoding="utf-8"
+    )
+    (idx_dir / "meta.json").write_text(
+        json.dumps({"embedding_model": "model-v2"}), encoding="utf-8"
+    )
+
+    class NamedEmbedder(FakeEmbedder):
+        model_name = "model-v2"
+
+    migrated = VectorStore(data_dir=data_dir, embedder=NamedEmbedder())
+    assert (idx_dir / "library.db").is_file()
+    assert isinstance(migrated._index, faiss.IndexIDMap2)
+    assert migrated.list_pdfs() == [{"source": "legacy.pdf", "chunks": 1, "pages": 1}]
+    assert migrated.search_bm25("momentum", top_k=5)[0].source == "legacy.pdf"
+    assert migrated.search("momentum", top_k=5)[0].chunk.source == "legacy.pdf"
+
+    # Deleting after migration must not re-import legacy manifest.json on reload.
+    assert migrated.delete_pdf("legacy.pdf") is True
+    reopened = VectorStore(data_dir=data_dir, embedder=NamedEmbedder())
+    assert reopened.list_pdfs() == []
+
+
 def test_search_filters_by_source(tmp_path: Path) -> None:
     physics = make_pdf(tmp_path / "physics.pdf", ["Quantum photon energy depends on frequency."])
     biology = make_pdf(tmp_path / "biology.pdf", ["Cell mitochondria produce ATP energy."])
@@ -167,7 +324,7 @@ def test_page_range_merge_preserves_other_pages_and_rotates_id(tmp_path: Path) -
 
 
 def test_embedding_model_mismatch_and_corrupt_index_rebuild(tmp_path: Path) -> None:
-    import json
+    import sqlite3
 
     from local_pdf_rag.store import EmbeddingModelMismatchError
 
@@ -184,13 +341,19 @@ def test_embedding_model_mismatch_and_corrupt_index_rebuild(tmp_path: Path) -> N
     with pytest.raises(EmbeddingModelMismatchError):
         VectorStore(data_dir=data_dir, embedder=NamedEmbedder("model-b"))
 
-    # Corrupt index files; reloading with the matching model should rebuild from library/.
-    (data_dir / "index" / "chunks.json").write_text("{corrupt", encoding="utf-8")
+    # Corrupt FAISS index file; reloading with the matching model rebuilds from library.db.
     (data_dir / "index" / "faiss.index").write_bytes(b"corrupt")
     rebuilt = VectorStore(data_dir=data_dir, embedder=NamedEmbedder("model-a"))
     assert len(rebuilt.chunks) == 1
-    meta = json.loads((data_dir / "index" / "meta.json").read_text(encoding="utf-8"))
-    assert meta["embedding_model"] == "model-a"
+    assert rebuilt.search("entropy", top_k=1)[0].chunk.source == "doc.pdf"
+    conn = sqlite3.connect(data_dir / "index" / "library.db")
+    try:
+        stored = conn.execute(
+            "SELECT value FROM meta WHERE key = 'embedding_model'"
+        ).fetchone()[0]
+    finally:
+        conn.close()
+    assert stored == "model-a"
 
 
 def test_page_range_merge_rejects_different_pdf_hash(tmp_path: Path) -> None:
@@ -218,7 +381,7 @@ def test_chunk_sort_key_orders_numeric_chunk_indices() -> None:
     assert [c.text for c in ordered] == ["one", "two", "ten"]
 
 
-def test_batch_rebuilds_index_once_and_persists_all_pdfs(tmp_path: Path) -> None:
+def test_batch_persists_all_pdfs_without_full_rebuild(tmp_path: Path) -> None:
     from unittest.mock import patch
 
     pdf_a = make_pdf(tmp_path / "a.pdf", ["Alpha kinematics formula."])
@@ -237,7 +400,7 @@ def test_batch_rebuilds_index_once_and_persists_all_pdfs(tmp_path: Path) -> None
         assert store.add_pdf(pdf_b) == 1
         assert store.add_pdf(pdf_c) == 1
 
-    assert mock_rebuild.call_count == 1
+    assert mock_rebuild.call_count == 0
     reloaded = VectorStore(data_dir=data_dir, embedder=embedder)
     assert [item["source"] for item in reloaded.list_pdfs()] == ["a.pdf", "b.pdf", "c.pdf"]
 
@@ -290,14 +453,14 @@ def test_batch_failure_cleans_up_staged_files_and_keeps_manifest(tmp_path: Path)
     data_dir = tmp_path / "store"
     store = VectorStore(data_dir=data_dir, embedder=FakeEmbedder())
     store.add_pdf(pdf_a)
-    before_files = sorted(p.name for p in (data_dir / "library").iterdir())
+    before_files = sorted(p.name for p in (data_dir / "files").iterdir())
 
     with pytest.raises(RuntimeError, match="boom"):
         with store.batch():
             store.add_pdf(pdf_b)
             raise RuntimeError("boom")
 
-    after_files = sorted(p.name for p in (data_dir / "library").iterdir())
+    after_files = sorted(p.name for p in (data_dir / "files").iterdir())
     assert after_files == before_files
     assert [item["source"] for item in store.list_pdfs()] == ["a.pdf"]
 
@@ -429,13 +592,13 @@ def test_append_persist_failure_recovers_index_and_raises_cleanly(tmp_path: Path
     persist_index = store._persist_index
     fail_once = True
 
-    def fail_after_corrupting_index(index, chunks) -> None:
+    def fail_after_corrupting_index(index) -> None:
         nonlocal fail_once
         if fail_once:
             fail_once = False
             store.faiss_index_path.write_bytes(b"corrupt after overwrite")
             raise RuntimeError("persist failure")
-        persist_index(index, chunks)
+        persist_index(index)
 
     with patch.object(store, "_persist_index", side_effect=fail_after_corrupting_index):
         with pytest.raises(RuntimeError, match="persist failure"):
@@ -445,7 +608,6 @@ def test_append_persist_failure_recovers_index_and_raises_cleanly(tmp_path: Path
     reloaded = VectorStore(data_dir=data_dir, embedder=FakeEmbedder())
     assert [entry["source"] for entry in reloaded.list_pdfs()] == ["first.pdf"]
     assert reloaded.search("momentum", top_k=1)[0].chunk.source == "first.pdf"
-    assert not list((data_dir / "library").glob("second_*.json"))
     assert not list((data_dir / "files").glob("second_*.pdf"))
 
 
@@ -455,28 +617,20 @@ def test_repeated_source_in_batch_leaves_no_staged_file_orphans(tmp_path: Path) 
     store = VectorStore(data_dir=data_dir, embedder=FakeEmbedder())
 
     with store.batch():
-        store.add_pdf(pdf_path)
-        store.add_pdf(pdf_path)
+        store.add_pdf(pdf_path, force=True)
+        store.add_pdf(pdf_path, force=True)
 
     active_ids = set(store._manifest.values())
     assert len(active_ids) == 1
-    assert {
-        path.stem for path in (data_dir / "library").glob("*.json") if path.name != "manifest.json"
-    } == active_ids
-    assert {path.stem for path in (data_dir / "library").glob("*.npy")} == active_ids
     assert {path.stem for path in (data_dir / "files").glob("*.pdf")} == active_ids
 
     with pytest.raises(RuntimeError, match="rollback"):
         with store.batch():
-            store.add_pdf(pdf_path)
-            store.add_pdf(pdf_path)
+            store.add_pdf(pdf_path, force=True)
+            store.add_pdf(pdf_path, force=True)
             raise RuntimeError("rollback")
 
     active_ids = set(store._manifest.values())
-    assert {
-        path.stem for path in (data_dir / "library").glob("*.json") if path.name != "manifest.json"
-    } == active_ids
-    assert {path.stem for path in (data_dir / "library").glob("*.npy")} == active_ids
     assert {path.stem for path in (data_dir / "files").glob("*.pdf")} == active_ids
 
 
@@ -488,14 +642,13 @@ def test_non_batch_manifest_failure_cleans_staged_files(tmp_path: Path) -> None:
     store = VectorStore(data_dir=data_dir, embedder=FakeEmbedder())
 
     with (
-        patch.object(store, "_commit_manifest", side_effect=RuntimeError("manifest failure")),
-        pytest.raises(RuntimeError, match="manifest failure"),
+        patch.object(store, "_persist_index", side_effect=RuntimeError("persist failure")),
+        pytest.raises(RuntimeError, match="persist failure"),
     ):
         store.add_pdf(pdf_path)
 
-    assert list((data_dir / "library").glob("*.json")) == []
-    assert list((data_dir / "library").glob("*.npy")) == []
     assert list((data_dir / "files").glob("*.pdf")) == []
+    assert store.list_pdfs() == []
 
 
 def test_fastembed_embedder_loads_cached_model_locally_first(tmp_path: Path) -> None:
