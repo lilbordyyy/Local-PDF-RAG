@@ -7,8 +7,8 @@
   <circle cx="68" cy="46" r="5.5" fill="#484F58"/>
   <circle cx="88" cy="46" r="5.5" fill="#484F58"/>
   <text x="112" y="50" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="12" fill="#8B949E">local-pdf-rag · 100% offline</text>
-  <rect x="748" y="34" width="90" height="22" rx="11" fill="#0D1117" stroke="#30363D" stroke-width="1"/>
-  <text x="793" y="49" text-anchor="middle" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="11" fill="#3FB950">v2.1.0</text>
+  <rect x="728" y="34" width="110" height="22" rx="11" fill="#0D1117" stroke="#30363D" stroke-width="1"/>
+  <text x="783" y="49" text-anchor="middle" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="11" fill="#3FB950">100% Offline</text>
   <line x1="20" y1="68" x2="860" y2="68" stroke="#30363D" stroke-width="1"/>
 
   <!-- Pipeline chips -->
@@ -41,6 +41,6 @@
   <text x="66" y="218" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="12" fill="#58A6FF">$ uv run local-pdf-rag query "What does J = F * delta t = delta p represent?" --rerank</text>
   <text x="66" y="246" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="12" fill="#3FB950">1. [physics_mechanics.pdf, p. 3]</text>
   <text x="318" y="246" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="12" fill="#8B949E">(score: 0.0326)</text>
-  <text x="88" y="268" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="12" fill="#E6EDF3">object equals its change in kinetic energy: W_net = delta KE. Average power is P = W / t.</text>
-  <text x="66" y="286" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="11" fill="#8B949E">~5 ms CPU hybrid retrieval · no cloud API · no API keys</text>
+  <text x="88" y="268" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="12" fill="#E6EDF3">Impulse J = F * delta t equals the change in momentum: delta p = m(v_f - v_i).</text>
+  <text x="66" y="286" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="11" fill="#8B949E">~5 ms CPU hybrid retrieval · Collections &amp; Chat UI · CLI ask/chat · MCP server</text>
 </svg>

@@ -22,7 +22,7 @@
 - **Tables, OCR & Vision:** Reads Markdown tables with `pymupdf4llm`, handles scanned pages via table-aware `RapidOCR`, and inspects diagrams/graphs with Ollama Vision on `4 GB+` presets (or any locally installed Vision model picked in Settings).
 - **Dynamic Ollama Models & CLI Q&A:** Pick any locally pulled Ollama model with automatic `/api/show` Vision/reasoning detection, and run grounded `ask` or interactive `chat` sessions right from the terminal.
 - **Persistent Study Workspace:** Saves multi-session chat history locally, groups PDFs into named collections for one-click retrieval filtering, and exports cited Q&A sessions to Markdown (`.md`).
-- **Version `2.1.0` Ready:** Works on Windows, Linux, and macOS with a multi-turn Streamlit chat UI and CLI.
+- **Cross-Platform UI, CLI & MCP:** Runs on Windows, Linux, and macOS with a Streamlit chat UI, terminal CLI, and optional local MCP server.
 
 ## Quick Start
 
