@@ -1,23 +1,43 @@
-"""Command-line interface for indexing and querying local PDFs."""
+"""Command-line interface for indexing, searching, asking, and chatting with local PDFs."""
 
 from __future__ import annotations
 
 import argparse
+import json
 import sys
 from collections.abc import Sequence
 from pathlib import Path
 
-from local_pdf_rag.config import DEFAULT_DATA_DIR
-from local_pdf_rag.ingest import DEFAULT_CHUNK_OVERLAP, DEFAULT_CHUNK_SIZE, list_pdf_files
-from local_pdf_rag.retriever import CrossEncoderReranker, HybridRetriever
+from local_pdf_rag.config import (
+    DEFAULT_ACTIVE_PROFILE_PATH,
+    DEFAULT_DATA_DIR,
+    DEFAULT_OLLAMA_URL,
+    HardwareProfile,
+    load_active_profile,
+)
+from local_pdf_rag.ingest import (
+    DEFAULT_CHUNK_OVERLAP,
+    DEFAULT_CHUNK_SIZE,
+    list_pdf_files,
+    parse_page_range,
+)
+from local_pdf_rag.llm import (
+    AnswerResult,
+    ModelInfo,
+    OllamaClient,
+    OllamaError,
+    expand_followup_query,
+)
+from local_pdf_rag.retriever import CrossEncoderReranker, HybridRetriever, RetrievalMode
 from local_pdf_rag.store import EmbeddingModelMismatchError, VectorStore
+from local_pdf_rag.vision import VisionMode, collect_page_images, should_use_vision
 
 
 def _build_parser() -> argparse.ArgumentParser:
     default_data = str(DEFAULT_DATA_DIR)
     parser = argparse.ArgumentParser(
         prog="local-pdf-rag",
-        description="Index and search local PDF files with page citations.",
+        description="Index, search, and ask questions about local PDF files with page citations.",
     )
     subparsers = parser.add_subparsers(dest="command", required=True)
 
@@ -45,6 +65,10 @@ def _build_parser() -> argparse.ArgumentParser:
         action="store_true",
         help="Disable OCR fallback for scanned/image-only PDF pages.",
     )
+    index_parser.add_argument(
+        "--pages",
+        help="Index only a 1-indexed page range (for example '1-15' or '7').",
+    )
 
     query_parser = subparsers.add_parser("query", help="Search indexed PDFs for matching chunks.")
     query_parser.add_argument("question", help="Search query text.")
@@ -71,6 +95,83 @@ def _build_parser() -> argparse.ArgumentParser:
         action="store_true",
         help="Rerank candidate chunks using the local CPU cross-encoder.",
     )
+    query_parser.add_argument(
+        "--json",
+        action="store_true",
+        help="Print structured JSON output for scripts.",
+    )
+
+    for command in ("ask", "chat"):
+        command_parser = subparsers.add_parser(
+            command,
+            help=(
+                "Ask a grounded question with verified page citations."
+                if command == "ask"
+                else "Start an interactive multi-turn grounded Q&A session."
+            ),
+        )
+        if command == "ask":
+            command_parser.add_argument(
+                "question",
+                help="Question to answer from the indexed PDFs.",
+            )
+        else:
+            command_parser.add_argument(
+                "question",
+                nargs="?",
+                help="Optional first question to start the chat session.",
+            )
+        command_parser.add_argument(
+            "--data-dir",
+            default=default_data,
+            help=f"Storage directory (default: {default_data}).",
+        )
+        command_parser.add_argument("--model", help="Local Ollama model name.")
+        command_parser.add_argument(
+            "--ollama-url",
+            default=DEFAULT_OLLAMA_URL,
+            help=f"Local Ollama server URL (default: {DEFAULT_OLLAMA_URL}).",
+        )
+        command_parser.add_argument(
+            "--top-k",
+            type=int,
+            default=None,
+            help="Maximum number of chunks to retrieve (defaults to active profile top_k).",
+        )
+        command_parser.add_argument(
+            "--mode",
+            choices=("hybrid", "semantic"),
+            default="hybrid",
+            help="Retrieval mode: hybrid (BM25 + FAISS RRF) or semantic (FAISS only).",
+        )
+        command_parser.add_argument(
+            "--source",
+            action="append",
+            dest="sources",
+            help="Restrict answers to this PDF filename (repeatable).",
+        )
+        command_parser.add_argument(
+            "--rerank",
+            action="store_true",
+            help="Rerank candidate chunks using the local CPU cross-encoder.",
+        )
+        command_parser.add_argument(
+            "--vision",
+            choices=("auto", "always", "off"),
+            default="auto",
+            help="Send up to 2 page images to Vision-capable Ollama models.",
+        )
+        command_parser.add_argument(
+            "--think",
+            action="store_true",
+            help="Enable and display reasoning traces on thinking-capable models.",
+        )
+        if command == "ask":
+            command_parser.add_argument(
+                "--json",
+                action="store_true",
+                help="Print one structured JSON result instead of live streaming text.",
+            )
 
     list_parser = subparsers.add_parser("list", help="List indexed PDFs in the library.")
     list_parser.add_argument(
@@ -100,6 +201,99 @@ def _build_parser() -> argparse.ArgumentParser:
     return parser
 
 
+def _resolve_num_ctx(profile: HardwareProfile, model_info: ModelInfo) -> int:
+    """Cap context window at the hardware preset budget to prevent local GPU OOM."""
+    if model_info.context_length is not None and model_info.context_length > 0:
+        return min(profile.num_ctx, model_info.context_length)
+    return profile.num_ctx
+
+
+def _print_answer_footer(
+    answer: AnswerResult,
+    inspected_pages: list[str],
+    *,
+    streamed: bool,
+    show_reasoning: bool,
+) -> None:
+    """Print fallback answer text (when not streamed) plus verified citations."""
+    if not streamed:
+        print(answer.answer)
+    else:
+        sys.stdout.write("\n")
+    if answer.found:
+        if answer.citations:
+            cited = " · ".join(f"[{c}]" for c in answer.citations)
+            print(f"Citations: {cited}")
+        if answer.used_vision and inspected_pages:
+            print(f"Inspected visually: {' · '.join(inspected_pages)}")
+        if answer.unverified_citations:
+            unverified = " · ".join(f"[{c}]" for c in answer.unverified_citations)
+            print(f"Warning: unverified references: {unverified}", file=sys.stderr)
+    if show_reasoning and answer.reasoning:
+        print(f"Reasoning:\n{answer.reasoning}")
+
+
+def _run_grounded_turn(
+    *,
+    store: VectorStore,
+    retriever: HybridRetriever,
+    client: OllamaClient,
+    profile: HardwareProfile,
+    model: str,
+    model_info: ModelInfo,
+    question: str,
+    top_k: int,
+    mode: RetrievalMode,
+    sources: list[str] | None,
+    rerank: bool,
+    vision: VisionMode,
+    show_reasoning: bool,
+    history: list[tuple[str, str]] | None = None,
+    json_output: bool = False,
+) -> tuple[AnswerResult, list[str], bool]:
+    prior_questions = [q for q, _ in history] if history else []
+    retrieval_query = expand_followup_query(question, prior_questions)
+    results = retriever.retrieve(
+        retrieval_query,
+        top_k=top_k,
+        mode=mode,
+        sources=sources,
+        use_reranker=rerank,
+    )
+    page_images = []
+    if should_use_vision(
+        question,
+        results,
+        mode=vision,
+        model_supports_vision=model_info.vision,
+    ):
+        page_images = collect_page_images(store, results, max_pages=2)
+
+    streamed = False
+
+    def _on_token(chunk: str) -> None:
+        nonlocal streamed
+        streamed = True
+        sys.stdout.write(chunk)
+        sys.stdout.flush()
+
+    think_param: bool | None = bool(show_reasoning) if model_info.thinking else None
+    num_ctx = _resolve_num_ctx(profile, model_info)
+    answer = client.answer(
+        question=question,
+        results=results,
+        model=model,
+        num_ctx=num_ctx,
+        images=[img.to_base64() for img in page_images] or None,
+        history=history[-3:] if history else None,
+        image_labels=[(img.source, img.page) for img in page_images] or None,
+        on_token=None if json_output else _on_token,
+        think=think_param,
+    )
+    inspected_pages = [f"{img.source}, p. {img.page}" for img in page_images]
+    return answer, inspected_pages, streamed
+
+
 def main(argv: Sequence[str] | None = None) -> int:
     """CLI entry point."""
     parser = _build_parser()
@@ -125,6 +319,13 @@ def main(argv: Sequence[str] | None = None) -> int:
         if not target.exists():
             print(f"Error: path not found: {target}")
             return 1
+        page_range = None
+        if args.pages:
+            try:
+                page_range = parse_page_range(args.pages)
+            except ValueError as exc:
+                print(f"Error: {exc}")
+                return 1
         if target.is_file():
             pdf_files = [target]
         else:
@@ -146,6 +347,7 @@ def main(argv: Sequence[str] | None = None) -> int:
                         chunk_size=args.chunk_size,
                         overlap=args.overlap,
                         enable_ocr=not args.no_ocr,
+                        page_range=page_range,
                     )
                 except Exception as exc:
                     failed += 1
@@ -175,6 +377,25 @@ def main(argv: Sequence[str] | None = None) -> int:
             sources=args.sources,
             use_reranker=bool(args.rerank),
         )
+        if args.json:
+            payload = {
+                "query": args.question,
+                "mode": args.mode,
+                "count": len(results),
+                "results": [
+                    {
+                        "rank": rank,
+                        "source": result.chunk.source,
+                        "page": result.chunk.page,
+                        "citation": f"[{result.chunk.source}, p. {result.chunk.page}]",
+                        "score": round(float(result.score), 4),
+                        "text": result.chunk.text,
+                    }
+                    for rank, result in enumerate(results, start=1)
+                ],
+            }
+            print(json.dumps(payload, ensure_ascii=False))
+            return 0
         if not results:
             print("No matching chunks found.")
             return 0
@@ -187,6 +408,141 @@ def main(argv: Sequence[str] | None = None) -> int:
                 f"(score: {result.score:.4f})\n   {snippet}"
             )
         return 0
+
+    if args.command in {"ask", "chat"}:
+        profile = load_active_profile(DEFAULT_ACTIVE_PROFILE_PATH)
+        model = args.model or profile.model
+        top_k = args.top_k if args.top_k is not None else profile.top_k
+        client = OllamaClient(base_url=args.ollama_url)
+        status = client.check_status()
+        if not status.running:
+            print(f"Error: {status.error or 'Ollama is not running.'}", file=sys.stderr)
+            return 1
+        if not client.has_model(model, status=status):
+            print(
+                f"Error: Model '{model}' is not installed. Run `ollama pull {model}` first.",
+                file=sys.stderr,
+            )
+            return 1
+
+        fallback_vision = profile.vision if model == profile.model else None
+        fallback_ctx = profile.num_ctx if model == profile.model else None
+        model_info = client.get_model_info(
+            model,
+            fallback_vision=fallback_vision,
+            fallback_context_length=fallback_ctx,
+        )
+        reranker = CrossEncoderReranker() if args.rerank else None
+        retriever = HybridRetriever(store, reranker=reranker)
+
+        if args.command == "ask":
+            try:
+                answer, inspected_pages, streamed = _run_grounded_turn(
+                    store=store,
+                    retriever=retriever,
+                    client=client,
+                    profile=profile,
+                    model=model,
+                    model_info=model_info,
+                    question=args.question,
+                    top_k=top_k,
+                    mode=args.mode,
+                    sources=args.sources,
+                    rerank=bool(args.rerank),
+                    vision=args.vision,
+                    show_reasoning=bool(args.think),
+                    json_output=bool(args.json),
+                )
+            except OllamaError as exc:
+                print(f"Error: {exc}", file=sys.stderr)
+                return 1
+
+            if args.json:
+                payload = {
+                    "question": args.question,
+                    "answer": answer.answer,
+                    "found": answer.found,
+                    "model": answer.model,
+                    "citations": list(answer.citations),
+                    "unverified_citations": list(answer.unverified_citations),
+                    "used_vision": answer.used_vision,
+                    "inspected_pages": inspected_pages,
+                    "reasoning": answer.reasoning,
+                    "sources": [
+                        {
+                            "source": item.chunk.source,
+                            "page": item.chunk.page,
+                            "score": round(float(item.score), 4),
+                            "text": item.chunk.text,
+                        }
+                        for item in answer.sources
+                    ],
+                }
+                print(json.dumps(payload, ensure_ascii=False))
+                return 0
+
+            _print_answer_footer(
+                answer,
+                inspected_pages,
+                streamed=streamed,
+                show_reasoning=bool(args.think),
+            )
+            return 0
+
+        history: list[tuple[str, str]] = []
+        pending_question = args.question
+        if pending_question:
+            print(f"You: {pending_question}")
+        else:
+            print(f"Connected to {model}. Type /clear to reset history or exit to quit.")
+        while True:
+            if pending_question is not None:
+                question = pending_question.strip()
+                pending_question = None
+            else:
+                try:
+                    question = input("You: ").strip()
+                except (EOFError, KeyboardInterrupt):
+                    print()
+                    return 0
+            if not question:
+                continue
+            lowered = question.lower()
+            if lowered in {"exit", "quit", "/exit", "/quit"}:
+                return 0
+            if lowered == "/clear":
+                history.clear()
+                print("Cleared conversation history.")
+                continue
+            try:
+                answer, inspected_pages, streamed = _run_grounded_turn(
+                    store=store,
+                    retriever=retriever,
+                    client=client,
+                    profile=profile,
+                    model=model,
+                    model_info=model_info,
+                    question=question,
+                    top_k=top_k,
+                    mode=args.mode,
+                    sources=args.sources,
+                    rerank=bool(args.rerank),
+                    vision=args.vision,
+                    show_reasoning=bool(args.think),
+                    history=history,
+                    json_output=False,
+                )
+            except OllamaError as exc:
+                print(f"Error: {exc}", file=sys.stderr)
+                continue
+            _print_answer_footer(
+                answer,
+                inspected_pages,
+                streamed=streamed,
+                show_reasoning=bool(args.think),
+            )
+            history.append((question, answer.answer))
+            history = history[-3:]
 
     if args.command == "list":
         entries = store.list_pdfs()

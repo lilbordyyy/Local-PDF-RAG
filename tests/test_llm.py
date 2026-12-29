@@ -95,6 +95,130 @@ def test_check_status_and_has_model_mocked() -> None:
     assert client.has_model("qwen2.5:3b", status=down_status) is False
 
 
+def test_get_model_info_detects_vision_thinking_and_context() -> None:
+    client = OllamaClient(base_url="http://localhost:11434")
+    payload = {
+        "capabilities": ["completion", "vision", "thinking"],
+        "model_info": {
+            "general.architecture": "qwen3",
+            "qwen3.context_length": 32768,
+        },
+    }
+    with patch.object(client, "_urlopen", return_value=_mock_http_response(payload)):
+        info = client.get_model_info("qwen3:latest")
+
+    assert info.model == "qwen3:latest"
+    assert info.vision is True
+    assert info.thinking is True
+    assert info.context_length == 32768
+
+
+def test_get_model_info_falls_back_to_profile_defaults_on_error() -> None:
+    client = OllamaClient(base_url="http://localhost:11434")
+    with patch.object(
+        client,
+        "_urlopen",
+        side_effect=urllib.error.URLError("connection refused"),
+    ):
+        gemma_info = client.get_model_info("gemma3:4b")
+        min_info = client.get_model_info("qwen2.5:1.5b")
+
+    assert gemma_info.vision is True
+    assert gemma_info.thinking is False
+    assert gemma_info.context_length == 4096
+    assert min_info.vision is False
+    assert min_info.context_length == 2048
+
+
+def test_answer_streams_separate_thinking_and_final_answer() -> None:
+    client = OllamaClient()
+    results = _sample_results()
+    chunks = [
+        {"message": {"thinking": "Compare the formula", "content": ""}},
+        {
+            "message": {
+                "thinking": " and cite the source.",
+                "content": "Voltage equals IR [Physics_Ch4.pdf, p. 2].",
+            }
+        },
+        {"message": {"content": ""}, "done": True},
+    ]
+    received: list[str] = []
+    captured: dict = {}
+
+    def fake_urlopen(request, timeout):
+        captured["body"] = json.loads(request.data.decode("utf-8"))
+        return _mock_stream_response(chunks)
+
+    with patch.object(client, "_urlopen", side_effect=fake_urlopen):
+        result = client.answer(
+            question="What is Ohms law?",
+            results=results,
+            model="qwen3:latest",
+            images=["ZmFrZS1wbmc="],
+            on_token=received.append,
+            think=True,
+        )
+
+    assert captured["body"]["think"] is True
+    assert received == ["Voltage equals IR [Physics_Ch4.pdf, p. 2]."]
+    assert result.answer == "Voltage equals IR [Physics_Ch4.pdf, p. 2]."
+    assert result.reasoning == "Compare the formula and cite the source."
+    assert result.citations == ["Physics_Ch4.pdf, p. 2"]
+
+
+def test_streaming_strips_split_inline_think_tags_and_omits_think_when_none() -> None:
+    client = OllamaClient()
+    results = _sample_results()
+    chunks = [
+        {"response": "<thi"},
+        {"response": "nk>Check [Fake.pdf, p. 99]</th"},
+        {"response": "ink>Voltage equals IR [Physics_Ch4.pdf, p. 2]."},
+        {"response": "", "done": True},
+    ]
+    received: list[str] = []
+    captured: dict = {}
+
+    def fake_urlopen(request, timeout):
+        captured["body"] = json.loads(request.data.decode("utf-8"))
+        return _mock_stream_response(chunks)
+
+    with patch.object(client, "_urlopen", side_effect=fake_urlopen):
+        result = client.answer(
+            question="What is Ohms law?",
+            results=results,
+            model="deepseek-r1:7b",
+            on_token=received.append,
+        )
+
+    assert "think" not in captured["body"]
+    assert "".join(received) == "Voltage equals IR [Physics_Ch4.pdf, p. 2]."
+    assert "<think>" not in result.answer
+    assert result.reasoning == "Check [Fake.pdf, p. 99]"
+    assert result.citations == ["Physics_Ch4.pdf, p. 2"]
+    assert result.unverified_citations == ()
+
+
+def test_not_found_detection_ignores_think_block_citations() -> None:
+    client = OllamaClient()
+    mock_reply = {
+        "thinking": "Maybe [Physics_Ch4.pdf, p. 2] has something? No.",
+        "response": f"<think>Still no [Physics_Ch4.pdf, p. 5].</think>{NOT_FOUND_MESSAGE}",
+    }
+    with patch.object(client, "_urlopen", return_value=_mock_http_response(mock_reply)):
+        result = client.answer(
+            question="What is photosynthesis?",
+            results=_sample_results(),
+            model="qwen3:latest",
+            think=False,
+        )
+
+    assert result.found is False
+    assert result.answer == NOT_FOUND_MESSAGE
+    assert result.citations == []
+    assert "Maybe [Physics_Ch4.pdf, p. 2]" in result.reasoning
+
+
 def test_answer_returns_citations_when_grounded() -> None:
     client = OllamaClient()
     results = _sample_results()

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import re
 import tempfile
+from dataclasses import replace
 from pathlib import Path
 
 import streamlit as st
@@ -12,15 +13,18 @@ from local_pdf_rag.config import (
     DEFAULT_ACTIVE_PROFILE_PATH,
     DEFAULT_DATA_DIR,
     DEFAULT_OLLAMA_URL,
+    HardwareProfile,
     load_active_profile,
     load_profiles,
     save_active_profile,
 )
 from local_pdf_rag.ingest import parse_page_range
 from local_pdf_rag.llm import (
+    ModelInfo,
     OllamaClient,
     OllamaError,
     OllamaStatus,
+    expand_followup_query,
     is_visual_limitation_response,
 )
 from local_pdf_rag.retriever import CrossEncoderReranker, HybridRetriever, RetrievalMode
@@ -72,6 +76,20 @@ def _get_retriever(store: VectorStore) -> HybridRetriever:
 @st.cache_data(ttl=10, show_spinner=False)
 def _cached_ollama_status(base_url: str) -> OllamaStatus:
     return OllamaClient(base_url=base_url).check_status()
+
+
+@st.cache_data(ttl=10, show_spinner=False)
+def _cached_model_info(
+    base_url: str,
+    model: str,
+    fallback_vision: bool,
+    fallback_num_ctx: int,
+) -> ModelInfo:
+    return OllamaClient(base_url=base_url).get_model_info(
+        model,
+        fallback_vision=fallback_vision,
+        fallback_context_length=fallback_num_ctx,
+    )
 
 
 def _ordered_profile_keys(profiles: dict) -> list[str]:
@@ -297,6 +315,11 @@ def _render_assistant_message(
     else:
         st.info(entry["answer"])
 
+    reasoning = str(entry.get("reasoning") or "").strip()
+    if reasoning:
+        with st.expander("Reasoning", expanded=False):
+            st.markdown(_sanitize_markdown_output(reasoning))
+
     sources = entry.get("sources") or []
     if sources:
         active = st.session_state.get("active_page_preview")
@@ -344,22 +367,10 @@ def _render_assistant_message(
                     st.divider()
 
 
-_ANAPHORA_PATTERN = re.compile(
-    r"\b(?:it|its|that|this|they|them|those|he|she|step|above|same)\b",
-    re.IGNORECASE,
-)
-
-
 def _expand_followup_query(question: str, chat_history: list[dict]) -> str:
     """Append the previous question during retrieval for short/anaphoric follow-ups."""
-    if not chat_history:
-        return question
-    words = question.split()
-    if len(words) <= 7 or _ANAPHORA_PATTERN.search(question):
-        prev_q = str(chat_history[-1].get("question", "")).strip()
-        if prev_q:
-            return f"{prev_q} {question}"
-    return question
+    prior_questions = [str(turn.get("question", "")) for turn in chat_history]
+    return expand_followup_query(question, prior_questions)
 
 
 def main() -> None:
@@ -468,6 +479,94 @@ def main() -> None:
                 st.session_state["top_k_slider"] = min(max(selected_profile.top_k, 1), 8)
                 st.rerun()
 
+            base_preset = profiles[selected_key]
+            model_options = ["__preset__"]
+            if status.running:
+                for installed in status.models:
+                    if installed not in model_options:
+                        model_options.append(installed)
+            if active_profile.custom_model and active_profile.custom_model not in model_options:
+                model_options.append(active_profile.custom_model)
+
+            current_model_choice = (
+                active_profile.custom_model if active_profile.custom_model else "__preset__"
+            )
+            model_default = (
+                model_options.index(current_model_choice)
+                if current_model_choice in model_options
+                else 0
+            )
+            selected_model_choice = st.selectbox(
+                "Ollama model",
+                options=model_options,
+                index=model_default,
+                format_func=lambda opt: (
+                    f"Preset default ({base_preset.model})" if opt == "__preset__" else opt
+                ),
+                help="Keep the preset default or pick any locally installed Ollama model.",
+            )
+            if selected_model_choice != current_model_choice:
+                if selected_model_choice == "__preset__":
+                    save_active_profile(base_preset, DEFAULT_ACTIVE_PROFILE_PATH)
+                else:
+                    picked_info = (
+                        _cached_model_info(
+                            DEFAULT_OLLAMA_URL,
+                            selected_model_choice,
+                            base_preset.vision,
+                            base_preset.num_ctx,
+                        )
+                        if status.running
+                        else ModelInfo(
+                            model=selected_model_choice,
+                            vision=base_preset.vision,
+                            thinking=False,
+                            context_length=base_preset.num_ctx,
+                        )
+                    )
+                    capped_ctx = (
+                        min(base_preset.num_ctx, picked_info.context_length)
+                        if picked_info.context_length
+                        else base_preset.num_ctx
+                    )
+                    updated_profile = HardwareProfile(
+                        id=base_preset.id,
+                        label=base_preset.label,
+                        target_hardware=base_preset.target_hardware,
+                        model=selected_model_choice,
+                        approx_memory=base_preset.approx_memory,
+                        num_ctx=capped_ctx,
+                        top_k=base_preset.top_k,
+                        vision=picked_info.vision,
+                        custom_model=selected_model_choice,
+                    )
+                    save_active_profile(updated_profile, DEFAULT_ACTIVE_PROFILE_PATH)
+                st.rerun()
+
+            model_info = ModelInfo(
+                model=active_profile.model,
+                vision=active_profile.vision,
+                thinking=False,
+                context_length=active_profile.num_ctx,
+            )
+            if status.running and client.has_model(active_profile.model, status=status):
+                model_info = _cached_model_info(
+                    DEFAULT_OLLAMA_URL,
+                    active_profile.model,
+                    active_profile.vision,
+                    active_profile.num_ctx,
+                )
+                effective_ctx = (
+                    min(active_profile.num_ctx, model_info.context_length)
+                    if model_info.context_length
+                    else active_profile.num_ctx
+                )
+                active_profile = replace(
+                    active_profile,
+                    vision=model_info.vision,
+                    num_ctx=effective_ctx,
+                )
+
             if status.running and client.has_model(active_profile.model, status=status):
                 st.caption(f"Ready: `{active_profile.model}`")
             elif not status.running:
@@ -477,6 +576,7 @@ def main() -> None:
 
             if st.button("Refresh status", use_container_width=True):
                 _cached_ollama_status.clear()
+                _cached_model_info.clear()
                 st.rerun()
 
             enable_ocr = st.checkbox(
@@ -519,6 +619,16 @@ def main() -> None:
                 else "off"
                 if vision_label == "Off"
                 else "auto"
+            )
+            reasoning_enabled = st.checkbox(
+                "Show reasoning",
+                value=False,
+                disabled=not model_info.thinking,
+                help=(
+                    "For thinking-capable models (such as qwen3 or deepseek-r1), "
+                    "defaults to fast direct answers; turn on to display reasoning in a "
+                    "collapsed expander."
+                ),
             )
 
         if st.session_state.get("chat_history"):
@@ -685,6 +795,7 @@ def main() -> None:
                         history=prior_turns or None,
                         image_labels=image_labels or None,
                         on_token=_on_token,
+                        think=(bool(reasoning_enabled) if model_info.thinking else None),
                     )
                 except OllamaError as exc:
                     stream_placeholder.empty()
@@ -700,6 +811,7 @@ def main() -> None:
                     "citations": list(answer_result.citations),
                     "unverified_citations": list(answer_result.unverified_citations),
                     "used_vision": answer_result.used_vision,
+                    "reasoning": answer_result.reasoning,
                     "inspected_pages": [f"{img.source}, p. {img.page}" for img in page_images],
                     "sources": [
                         {

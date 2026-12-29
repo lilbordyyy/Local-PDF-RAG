@@ -7,10 +7,10 @@ import re
 import urllib.error
 import urllib.parse
 import urllib.request
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 
-from local_pdf_rag.config import DEFAULT_OLLAMA_URL
+from local_pdf_rag.config import DEFAULT_OLLAMA_URL, load_profiles
 from local_pdf_rag.store import SearchResult
 
 NOT_FOUND_MESSAGE = (
@@ -115,6 +115,16 @@ class OllamaStatus:
 
 
 @dataclass(frozen=True)
+class ModelInfo:
+    """Detected capabilities and context length for a locally installed Ollama model."""
+
+    model: str
+    vision: bool = False
+    thinking: bool = False
+    context_length: int | None = None
+
+
+@dataclass(frozen=True)
 class AnswerResult:
     """Grounded LLM answer with verified inline citations and retrieved chunks."""
 
@@ -125,6 +135,7 @@ class AnswerResult:
     found: bool
     unverified_citations: tuple[str, ...] = ()
     used_vision: bool = False
+    reasoning: str = ""
 
 
 def normalize_citation(citation: str) -> str:
@@ -337,6 +348,114 @@ def _estimate_image_tokens(model: str) -> int:
     return _DEFAULT_IMAGE_TOKENS
 
 
+_ANAPHORA_PATTERN = re.compile(
+    r"\b(?:it|its|that|this|they|them|those|he|she|step|above|same)\b",
+    re.IGNORECASE,
+)
+
+
+def expand_followup_query(question: str, prior_questions: Sequence[str]) -> str:
+    """Append the previous question during retrieval for short/anaphoric follow-ups."""
+    if not prior_questions:
+        return question
+    words = question.split()
+    if len(words) <= 7 or _ANAPHORA_PATTERN.search(question):
+        prev_q = str(prior_questions[-1]).strip()
+        if prev_q:
+            return f"{prev_q} {question}"
+    return question
+
+
+_THINK_BLOCK_PATTERN = re.compile(
+    r"<think>(.*?)</think>",
+    flags=re.IGNORECASE | re.DOTALL,
+)
+_UNCLOSED_THINK_PATTERN = re.compile(r"<think>(.*)$", flags=re.IGNORECASE | re.DOTALL)
+_OPEN_THINK_TAG = "<think>"
+_CLOSE_THINK_TAG = "</think>"
+
+
+def _split_reasoning(text: str) -> tuple[str, str]:
+    """Separate fallback <think>...</think> blocks from the final answer."""
+    if "<think>" not in text.lower():
+        return text, ""
+    blocks = [block.strip() for block in _THINK_BLOCK_PATTERN.findall(text) if block.strip()]
+    remainder = _THINK_BLOCK_PATTERN.sub("", text)
+    unclosed = _UNCLOSED_THINK_PATTERN.search(remainder)
+    if unclosed is not None:
+        tail = unclosed.group(1).strip()
+        if tail:
+            blocks.append(tail)
+        remainder = remainder[: unclosed.start()]
+    return remainder.strip(), "\n".join(blocks).strip()
+
+
+class _ThinkStreamFilter:
+    """Split inline <think>...</think> tags cleanly across arbitrary token boundaries."""
+
+    def __init__(self) -> None:
+        self._in_think = False
+        self._buf = ""
+
+    @staticmethod
+    def _partial_tag_suffix_len(lowered: str, target: str) -> int:
+        max_len = min(len(lowered), len(target) - 1)
+        for length in range(max_len, 0, -1):
+            if lowered.endswith(target[:length]):
+                return length
+        return 0
+
+    def feed(self, chunk: str) -> tuple[str, str]:
+        if not chunk:
+            return "", ""
+        self._buf += chunk
+        visible: list[str] = []
+        thinking: list[str] = []
+        while self._buf:
+            lowered = self._buf.lower()
+            target = _CLOSE_THINK_TAG if self._in_think else _OPEN_THINK_TAG
+            idx = lowered.find(target)
+            if idx != -1:
+                prefix = self._buf[:idx]
+                if prefix:
+                    (thinking if self._in_think else visible).append(prefix)
+                self._buf = self._buf[idx + len(target) :]
+                self._in_think = not self._in_think
+                continue
+            keep = self._partial_tag_suffix_len(lowered, target)
+            if keep == 0:
+                (thinking if self._in_think else visible).append(self._buf)
+                self._buf = ""
+            elif len(self._buf) > keep:
+                emit = self._buf[:-keep]
+                self._buf = self._buf[-keep:]
+                (thinking if self._in_think else visible).append(emit)
+            break
+        return "".join(visible), "".join(thinking)
+
+    def flush(self) -> tuple[str, str]:
+        if not self._buf:
+            return "", ""
+        remaining = self._buf
+        self._buf = ""
+        if self._in_think:
+            return "", remaining
+        return remaining, ""
+
+
+def _profile_defaults_for_model(model: str) -> tuple[bool, int | None]:
+    """Look up built-in profiles.json fallback vision and context defaults for a model."""
+    try:
+        profiles = load_profiles()
+    except (OSError, ValueError, KeyError, json.JSONDecodeError):
+        return False, None
+    lowered = model.strip().lower()
+    for profile in profiles.values():
+        if profile.model.lower() == lowered:
+            return profile.vision, profile.num_ctx
+    return False, None
+
+
 class OllamaClient:
     """Minimal HTTP client for a local Ollama instance (no cloud APIs)."""
 
@@ -370,6 +489,98 @@ class OllamaClient:
         models = sorted(str(item["name"]) for item in raw_models if "name" in item)
         return OllamaStatus(running=True, models=models)
 
+    def get_model_info(
+        self,
+        model: str,
+        timeout: float = 5.0,
+        *,
+        fallback_vision: bool | None = None,
+        fallback_context_length: int | None = None,
+    ) -> ModelInfo:
+        """Inspect Ollama /api/show for vision, thinking, and native context length."""
+        profile_vision, profile_ctx = _profile_defaults_for_model(model)
+        default_vision = profile_vision if fallback_vision is None else bool(fallback_vision)
+        default_ctx = (
+            profile_ctx if fallback_context_length is None else fallback_context_length
+        )
+        fallback = ModelInfo(
+            model=model,
+            vision=default_vision,
+            thinking=False,
+            context_length=default_ctx,
+        )
+
+        url = f"{self.base_url}/api/show"
+        body = json.dumps({"model": model}).encode("utf-8")
+        request = urllib.request.Request(
+            url,
+            data=body,
+            headers={"Content-Type": "application/json"},
+            method="POST",
+        )
+        try:
+            with self._urlopen(request, timeout=timeout) as response:
+                data = json.loads(response.read().decode("utf-8"))
+            if not isinstance(data, dict):
+                return fallback
+        except (
+            urllib.error.HTTPError,
+            urllib.error.URLError,
+            TimeoutError,
+            OSError,
+            json.JSONDecodeError,
+        ):
+            return fallback
+
+        raw_capabilities = data.get("capabilities")
+        has_capabilities = isinstance(raw_capabilities, list)
+        capability_names = (
+            {str(item).strip().lower() for item in raw_capabilities}
+            if has_capabilities
+            else set()
+        )
+        if has_capabilities:
+            vision = "vision" in capability_names
+            thinking = "thinking" in capability_names
+        else:
+            details = data.get("details", {})
+            families = details.get("families", []) if isinstance(details, dict) else []
+            family_names = (
+                {str(item).strip().lower() for item in families}
+                if isinstance(families, list)
+                else set()
+            )
+            vision = default_vision or any(
+                token in name
+                for name in family_names
+                for token in ("vision", "vl", "clip", "mllama")
+            )
+            lowered_model = model.lower()
+            thinking = lowered_model.startswith("qwen3") or "deepseek-r1" in lowered_model
+
+        context_length = default_ctx
+        top_level_context = data.get("context_length")
+        if isinstance(top_level_context, (int, float)) and int(top_level_context) > 0:
+            context_length = int(top_level_context)
+        model_info = data.get("model_info", {})
+        if isinstance(model_info, dict):
+            candidates = [
+                int(value)
+                for key, value in model_info.items()
+                if str(key).lower().endswith("context_length")
+                and isinstance(value, (int, float))
+                and int(value) > 0
+            ]
+            if candidates:
+                context_length = max(candidates)
+
+        return ModelInfo(
+            model=model,
+            vision=vision,
+            thinking=thinking,
+            context_length=context_length,
+        )
+
     def has_model(self, model: str, status: OllamaStatus | None = None) -> bool:
         """Return True if the requested model (or its :latest tag) is available locally."""
         current = status if status is not None else self.check_status()
@@ -388,11 +599,13 @@ class OllamaClient:
         temperature: float = 0.1,
         system: str = SYSTEM_PROMPT,
         on_token: Callable[[str], None] | None = None,
+        on_thinking: Callable[[str], None] | None = None,
+        think: bool | str | None = None,
     ) -> str:
         """Send a generation request to Ollama /api/generate (optional token streaming)."""
         url = f"{self.base_url}/api/generate"
         stream = on_token is not None
-        payload = {
+        payload: dict[str, object] = {
             "model": model,
             "system": system,
             "prompt": prompt,
@@ -402,6 +615,8 @@ class OllamaClient:
                 "temperature": temperature,
             },
         }
+        if think is not None:
+            payload["think"] = think
         body = json.dumps(payload).encode("utf-8")
         request = urllib.request.Request(
             url,
@@ -419,8 +634,15 @@ class OllamaClient:
                         raise OllamaError(f"Ollama error: {data['error']}")
                     if "response" not in data:
                         raise OllamaError("Ollama response missing 'response' field.")
-                    return str(data["response"]).strip()
+                    raw = str(data["response"]).strip()
+                    thinking = str(data.get("thinking", "")).strip()
+                    final_answer, fallback_reasoning = _split_reasoning(raw)
+                    reasoning = "\n".join(p for p in (thinking, fallback_reasoning) if p)
+                    if reasoning and on_thinking is not None:
+                        on_thinking(reasoning)
+                    return final_answer
                 parts: list[str] = []
+                think_filter = _ThinkStreamFilter()
                 saw_done = False
                 for raw_line in response:
                     line = raw_line.decode("utf-8", errors="replace").strip()
@@ -431,14 +653,27 @@ class OllamaClient:
                         raise OllamaError("Unexpected Ollama JSON response.")
                     if "error" in data:
                         raise OllamaError(f"Ollama error: {data['error']}")
+                    thinking = str(data.get("thinking", ""))
+                    if thinking and on_thinking is not None:
+                        on_thinking(thinking)
                     chunk = str(data.get("response", ""))
                     if chunk:
-                        parts.append(chunk)
-                        on_token(chunk)
+                        visible_chunk, inline_thinking = think_filter.feed(chunk)
+                        if inline_thinking and on_thinking is not None:
+                            on_thinking(inline_thinking)
+                        if visible_chunk:
+                            parts.append(visible_chunk)
+                            on_token(visible_chunk)
                     if data.get("done") is True:
                         saw_done = True
                 if not saw_done:
                     raise OllamaError("Ollama stream ended before completion.")
+                tail_visible, tail_thinking = think_filter.flush()
+                if tail_thinking and on_thinking is not None:
+                    on_thinking(tail_thinking)
+                if tail_visible:
+                    parts.append(tail_visible)
+                    on_token(tail_visible)
                 return "".join(parts).strip()
         except urllib.error.HTTPError as exc:
             detail = exc.read().decode("utf-8", errors="replace").strip()
@@ -457,6 +692,8 @@ class OllamaClient:
         temperature: float = 0.1,
         system: str = VISION_SYSTEM_PROMPT,
         on_token: Callable[[str], None] | None = None,
+        on_thinking: Callable[[str], None] | None = None,
+        think: bool | str | None = None,
     ) -> str:
         """Send a multimodal request to Ollama /api/chat (optional token streaming)."""
         url = f"{self.base_url}/api/chat"
@@ -464,7 +701,7 @@ class OllamaClient:
         user_message: dict[str, object] = {"role": "user", "content": prompt}
         if images:
             user_message["images"] = list(images)
-        payload = {
+        payload: dict[str, object] = {
             "model": model,
             "stream": stream,
             "messages": [
@@ -476,6 +713,8 @@ class OllamaClient:
                 "temperature": temperature,
             },
         }
+        if think is not None:
+            payload["think"] = think
         body = json.dumps(payload).encode("utf-8")
         request = urllib.request.Request(
             url,
@@ -494,8 +733,15 @@ class OllamaClient:
                     message = data.get("message")
                     if not isinstance(message, dict) or "content" not in message:
                         raise OllamaError("Ollama response missing 'message.content' field.")
-                    return str(message["content"]).strip()
+                    raw = str(message["content"]).strip()
+                    thinking = str(message.get("thinking", "")).strip()
+                    final_answer, fallback_reasoning = _split_reasoning(raw)
+                    reasoning = "\n".join(p for p in (thinking, fallback_reasoning) if p)
+                    if reasoning and on_thinking is not None:
+                        on_thinking(reasoning)
+                    return final_answer
                 parts: list[str] = []
+                think_filter = _ThinkStreamFilter()
                 saw_done = False
                 for raw_line in response:
                     line = raw_line.decode("utf-8", errors="replace").strip()
@@ -507,14 +753,30 @@ class OllamaClient:
                     if "error" in data:
                         raise OllamaError(f"Ollama error: {data['error']}")
                     message = data.get("message")
-                    chunk = str(message.get("content", "")) if isinstance(message, dict) else ""
+                    if isinstance(message, dict):
+                        thinking = str(message.get("thinking", ""))
+                        if thinking and on_thinking is not None:
+                            on_thinking(thinking)
+                        chunk = str(message.get("content", ""))
+                    else:
+                        chunk = ""
                     if chunk:
-                        parts.append(chunk)
-                        on_token(chunk)
+                        visible_chunk, inline_thinking = think_filter.feed(chunk)
+                        if inline_thinking and on_thinking is not None:
+                            on_thinking(inline_thinking)
+                        if visible_chunk:
+                            parts.append(visible_chunk)
+                            on_token(visible_chunk)
                     if data.get("done") is True:
                         saw_done = True
                 if not saw_done:
                     raise OllamaError("Ollama stream ended before completion.")
+                tail_visible, tail_thinking = think_filter.flush()
+                if tail_thinking and on_thinking is not None:
+                    on_thinking(tail_thinking)
+                if tail_visible:
+                    parts.append(tail_visible)
+                    on_token(tail_visible)
                 return "".join(parts).strip()
         except urllib.error.HTTPError as exc:
             detail = exc.read().decode("utf-8", errors="replace").strip()
@@ -535,6 +797,8 @@ class OllamaClient:
         history: list[tuple[str, str]] | None = None,
         image_labels: list[tuple[str, int]] | None = None,
         on_token: Callable[[str], None] | None = None,
+        on_thinking: Callable[[str], None] | None = None,
+        think: bool | str | None = None,
     ) -> AnswerResult:
         """Answer a question strictly from retrieved PDF chunks (and optional page images)."""
         if not results:
@@ -564,6 +828,13 @@ class OllamaClient:
             image_labels=image_labels if images else None,
         )
         used_vision = bool(images)
+        reasoning_parts: list[str] = []
+
+        def capture_thinking(text: str) -> None:
+            reasoning_parts.append(text)
+            if on_thinking is not None:
+                on_thinking(text)
+
         if used_vision:
             raw_answer = self.chat(
                 prompt=prompt,
@@ -573,6 +844,8 @@ class OllamaClient:
                 temperature=temperature,
                 system=VISION_SYSTEM_PROMPT,
                 on_token=on_token,
+                on_thinking=capture_thinking,
+                think=think,
             )
         else:
             raw_answer = self.generate(
@@ -582,7 +855,10 @@ class OllamaClient:
                 temperature=temperature,
                 system=SYSTEM_PROMPT,
                 on_token=on_token,
+                on_thinking=capture_thinking,
+                think=think,
             )
+        reasoning = "".join(reasoning_parts).strip()
         if _is_not_found(raw_answer):
             return AnswerResult(
                 answer=NOT_FOUND_MESSAGE,
@@ -591,6 +867,7 @@ class OllamaClient:
                 model=model,
                 found=False,
                 used_vision=used_vision,
+                reasoning=reasoning,
             )
 
         extracted = extract_citations(raw_answer)
@@ -603,4 +880,5 @@ class OllamaClient:
             found=True,
             unverified_citations=unverified,
             used_vision=used_vision,
+            reasoning=reasoning,
         )

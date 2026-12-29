@@ -39,6 +39,7 @@ class HardwareProfile:
     num_ctx: int
     top_k: int
     vision: bool = False
+    custom_model: str | None = None
 
 
 def load_profiles(profiles_path: Path | str = DEFAULT_PROFILES_PATH) -> dict[str, HardwareProfile]:
@@ -73,17 +74,37 @@ def load_active_profile(
             if not isinstance(raw, dict):
                 raise ValueError("Profile JSON must be an object")
             tier_id = str(raw.get("tier") or raw.get("id") or DEFAULT_TIER)
+            raw_custom = raw.get("custom_model")
+            custom_model = (
+                raw_custom.strip()
+                if isinstance(raw_custom, str) and raw_custom.strip()
+                else None
+            )
             if tier_id in profiles:
-                return profiles[tier_id]
+                base = profiles[tier_id]
+                if custom_model:
+                    return HardwareProfile(
+                        id=base.id,
+                        label=base.label,
+                        target_hardware=base.target_hardware,
+                        model=custom_model,
+                        approx_memory=base.approx_memory,
+                        num_ctx=int(raw.get("num_ctx", base.num_ctx)),
+                        top_k=int(raw.get("top_k", base.top_k)),
+                        vision=bool(raw.get("vision", base.vision)),
+                        custom_model=custom_model,
+                    )
+                return base
             return HardwareProfile(
                 id=tier_id,
                 label=str(raw.get("label", tier_id)),
                 target_hardware=str(raw.get("target_hardware", "Custom")),
-                model=str(raw["model"]),
+                model=custom_model or str(raw["model"]),
                 approx_memory=str(raw.get("approx_memory", "Unknown")),
                 num_ctx=int(raw.get("num_ctx", 3072)),
                 top_k=int(raw.get("top_k", 4)),
                 vision=bool(raw.get("vision", False)),
+                custom_model=custom_model,
             )
         except (json.JSONDecodeError, KeyError, TypeError, ValueError, OSError):
             pass
@@ -100,6 +121,8 @@ def save_active_profile(
     path = Path(profile_path)
     path.parent.mkdir(parents=True, exist_ok=True)
     payload = {"tier": profile.id, **asdict(profile)}
+    if payload.get("custom_model") is None:
+        payload.pop("custom_model", None)
     text = json.dumps(payload, indent=2) + "\n"
     fd, tmp_name = tempfile.mkstemp(dir=str(path.parent), suffix=".tmp")
     tmp_path = Path(tmp_name)

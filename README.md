@@ -19,7 +19,8 @@
 
 - **100% Local & Private:** No cloud APIs or API keys. Indexing, search, and chat run on your machine through Ollama.
 - **Exact Page Citations:** Every answer links back to `[filename, p. X]` using hybrid `BAAI/bge-small-en-v1.5`, Lucene BM25, and an ONNX cross-encoder reranker.
-- **Tables, OCR & Vision:** Reads Markdown tables with `pymupdf4llm`, handles scanned pages via table-aware `RapidOCR`, and inspects diagrams/graphs with Ollama Vision on `4 GB+` presets.
+- **Tables, OCR & Vision:** Reads Markdown tables with `pymupdf4llm`, handles scanned pages via table-aware `RapidOCR`, and inspects diagrams/graphs with Ollama Vision on `4 GB+` presets (or any locally installed Vision model picked in Settings).
+- **Dynamic Ollama Models & CLI Q&A:** Pick any locally pulled Ollama model with automatic `/api/show` Vision/reasoning detection, and run grounded `ask` or interactive `chat` sessions right from the terminal.
 - **Version `2.0.2` Ready:** Works on Windows, Linux, and macOS with a multi-turn Streamlit chat UI and CLI.
 
 ## Quick Start
@@ -111,6 +112,7 @@ Index a single PDF or a folder of PDFs (per-page OCR runs automatically on scann
 ```powershell
 uv run local-pdf-rag index path\to\notes.pdf
 uv run local-pdf-rag index path\to\folder --no-ocr
+uv run local-pdf-rag index path\to\notes.pdf --pages "1-15"
 ```
 
 List indexed PDFs:
@@ -119,11 +121,19 @@ List indexed PDFs:
 uv run local-pdf-rag list
 ```
 
-Search indexed PDFs (`--mode hybrid` is default; pass `--mode semantic` for vector-only search):
+Search indexed PDFs (`--mode hybrid` is default; pass `--mode semantic` for vector-only search or `--json` for scripts):
 
 ```powershell
 uv run local-pdf-rag query "What does J = F * delta t = delta p represent?" --top-k 5 --rerank
-uv run local-pdf-rag query "Ohms law" --mode semantic --source Physics_Ch4.pdf
+uv run local-pdf-rag query "Ohms law" --mode semantic --source Physics_Ch4.pdf --json
+```
+
+Ask a grounded question with live streaming and verified citations, or start an interactive multi-turn chat:
+
+```powershell
+uv run local-pdf-rag ask "What is linear momentum?" --top-k 5 --rerank
+uv run local-pdf-rag ask "Summarize the table" --vision always --json
+uv run local-pdf-rag chat --model gemma3:4b
 ```
 
 Sample output:

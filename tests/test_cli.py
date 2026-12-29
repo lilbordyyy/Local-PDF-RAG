@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import json
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import patch
 
 from conftest import FakeEmbedder, make_pdf
@@ -95,3 +97,186 @@ def test_cli_handles_embedding_model_mismatch_without_traceback(capsys) -> None:
         assert cli.main(["list"]) == 1
 
     assert capsys.readouterr().out.strip() == "Error: models differ"
+
+
+def test_cli_index_accepts_page_range_and_rejects_invalid_range(tmp_path: Path, capsys) -> None:
+    pdf_path = make_pdf(
+        tmp_path / "pages.pdf",
+        ["Page one.", "Page two.", "Page three."],
+    )
+    data_dir = str(tmp_path / "store")
+    original_init = VectorStore.__init__
+
+    def fake_init(self, data_dir="data", embedder=None):
+        original_init(self, data_dir=data_dir, embedder=embedder or FakeEmbedder())
+
+    with patch.object(VectorStore, "__init__", fake_init):
+        assert cli.main(
+            ["index", str(pdf_path), "--pages", "2-3", "--data-dir", data_dir]
+        ) == 0
+        output = capsys.readouterr().out
+        assert "Indexed pages.pdf: 2 chunk(s)" in output
+
+        assert cli.main(
+            ["index", str(pdf_path), "--pages", "bad", "--data-dir", data_dir]
+        ) == 1
+        assert "Error: Invalid page range" in capsys.readouterr().out
+
+    store = VectorStore(data_dir=data_dir, embedder=FakeEmbedder())
+    assert sorted(chunk.page for chunk in store.chunks) == [2, 3]
+
+
+@patch("local_pdf_rag.store.FastEmbedEmbedder", FakeEmbedder)
+def test_cli_query_json_output(tmp_path: Path, capsys) -> None:
+    pdf_path = make_pdf(tmp_path / "notes.pdf", ["Force equals mass times acceleration."])
+    data_dir = str(tmp_path / "store")
+    assert cli.main(["index", str(pdf_path), "--data-dir", data_dir]) == 0
+    capsys.readouterr()
+
+    assert cli.main(["query", "mass acceleration", "--json", "--data-dir", data_dir]) == 0
+    payload = json.loads(capsys.readouterr().out)
+    assert payload["query"] == "mass acceleration"
+    assert payload["count"] == 1
+    assert payload["results"][0]["citation"] == "[notes.pdf, p. 1]"
+
+
+@patch("local_pdf_rag.store.FastEmbedEmbedder", FakeEmbedder)
+def test_cli_ask_json_and_streaming_output(tmp_path: Path, capsys) -> None:
+    from local_pdf_rag.llm import AnswerResult, ModelInfo
+
+    pdf_path = make_pdf(
+        tmp_path / "Physics_Ch4.pdf",
+        ["Ohms law states voltage equals current times resistance (V = IR)."],
+    )
+    data_dir = str(tmp_path / "store")
+    assert cli.main(["index", str(pdf_path), "--data-dir", data_dir]) == 0
+    capsys.readouterr()
+
+    captured_calls: list[dict] = []
+
+    def fake_answer(self, *, question, results, model, num_ctx, on_token=None, think=None, **kw):
+        captured_calls.append({"model": model, "num_ctx": num_ctx, "think": think})
+        text = "Voltage equals resistance times current [Physics_Ch4.pdf, p. 1]."
+        if on_token is not None:
+            on_token(text)
+        return AnswerResult(
+            answer=text,
+            found=True,
+            model=model,
+            citations=["Physics_Ch4.pdf, p. 1"],
+            unverified_citations=(),
+            used_vision=False,
+            reasoning="Compare voltage and resistance.",
+            sources=results,
+        )
+
+    with (
+        patch.object(
+            cli.OllamaClient,
+            "check_status",
+            return_value=SimpleNamespace(running=True, models=["qwen3:latest"], error=None),
+        ),
+        patch.object(
+            cli.OllamaClient,
+            "get_model_info",
+            return_value=ModelInfo(
+                model="qwen3:latest",
+                vision=False,
+                thinking=True,
+                context_length=131072,
+            ),
+        ),
+        patch.object(cli.OllamaClient, "answer", fake_answer),
+    ):
+        assert (
+            cli.main(
+                [
+                    "ask",
+                    "What is Ohms law?",
+                    "--model",
+                    "qwen3:latest",
+                    "--json",
+                    "--data-dir",
+                    data_dir,
+                ]
+            )
+            == 0
+        )
+        payload = json.loads(capsys.readouterr().out)
+        assert payload["answer"].startswith("Voltage equals")
+        assert payload["citations"] == ["Physics_Ch4.pdf, p. 1"]
+        assert payload["reasoning"] == "Compare voltage and resistance."
+        # Context length must be capped to hardware profile budget, not raw 131072.
+        assert captured_calls[0]["num_ctx"] <= 8192
+        assert captured_calls[0]["think"] is False
+
+        assert (
+            cli.main(
+                [
+                    "ask",
+                    "What is Ohms law?",
+                    "--model",
+                    "qwen3:latest",
+                    "--think",
+                    "--data-dir",
+                    data_dir,
+                ]
+            )
+            == 0
+        )
+        streamed_out = capsys.readouterr().out
+        assert "Voltage equals resistance times current" in streamed_out
+        assert "Citations: [Physics_Ch4.pdf, p. 1]" in streamed_out
+        assert "Reasoning:" in streamed_out
+        assert captured_calls[1]["think"] is True
+
+
+@patch("local_pdf_rag.store.FastEmbedEmbedder", FakeEmbedder)
+def test_cli_chat_repl_expands_followups_and_handles_clear_and_eof(tmp_path: Path, capsys) -> None:
+    from local_pdf_rag.llm import AnswerResult, ModelInfo
+
+    pdf_path = make_pdf(
+        tmp_path / "mechanics.pdf",
+        ["Linear momentum equals mass times velocity (p = m * v)."],
+    )
+    data_dir = str(tmp_path / "store")
+    assert cli.main(["index", str(pdf_path), "--data-dir", data_dir]) == 0
+    capsys.readouterr()
+
+    seen_histories: list[object] = []
+
+    def fake_answer(self, *, question, results, model, history=None, on_token=None, **kw):
+        seen_histories.append(list(history) if history else [])
+        reply = f"Answer for {question} [mechanics.pdf, p. 1]."
+        if on_token is not None:
+            on_token(reply)
+        return AnswerResult(
+            answer=reply,
+            found=True,
+            model=model,
+            citations=["mechanics.pdf, p. 1"],
+            sources=results,
+        )
+
+    inputs = iter(["What is momentum?", "What is its formula?", "/clear", "quit"])
+    with (
+        patch.object(
+            cli.OllamaClient,
+            "check_status",
+            return_value=SimpleNamespace(running=True, models=["gemma3:4b"], error=None),
+        ),
+        patch.object(
+            cli.OllamaClient,
+            "get_model_info",
+            return_value=ModelInfo(model="gemma3:4b", vision=True, thinking=False),
+        ),
+        patch.object(cli.OllamaClient, "answer", fake_answer),
+        patch("builtins.input", side_effect=lambda _prompt="": next(inputs)),
+    ):
+        assert cli.main(["chat", "--model", "gemma3:4b", "--data-dir", data_dir]) == 0
+
+    out = capsys.readouterr().out
+    assert "Cleared conversation history." in out
+    assert seen_histories[0] == []
+    assert len(seen_histories[1]) == 1
+    assert seen_histories[1][0][0] == "What is momentum?"
