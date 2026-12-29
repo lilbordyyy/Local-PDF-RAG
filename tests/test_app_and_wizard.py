@@ -107,7 +107,7 @@ def _isolated_apptest_env(data_dir: Path, profile_path: Path):
             patch.object(rag_config, "DEFAULT_ACTIVE_PROFILE_PATH", profile_path),
             patch.object(
                 rag_store,
-                "SentenceTransformerEmbedder",
+                "FastEmbedEmbedder",
                 side_effect=lambda *args, **kwargs: FakeEmbedder(),
             ) as mock_embedder_cls,
             patch.object(

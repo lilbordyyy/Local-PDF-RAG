@@ -2,9 +2,16 @@
 
 from __future__ import annotations
 
+import tempfile
 from pathlib import Path
 
-from local_pdf_rag.config import load_active_profile, load_profiles, save_active_profile
+from local_pdf_rag.config import (
+    DEFAULT_MODEL_CACHE_DIR,
+    get_model_cache_dir,
+    load_active_profile,
+    load_profiles,
+    save_active_profile,
+)
 
 
 def test_load_profiles_contains_three_tiers() -> None:
@@ -41,3 +48,22 @@ def test_corrupt_profile_falls_back_to_recommended(tmp_path: Path) -> None:
     profile_path.write_text("{not valid json", encoding="utf-8")
     loaded = load_active_profile(profile_path=profile_path)
     assert loaded.id == "recommended"
+
+
+def test_model_cache_dir_is_persistent_and_respects_overrides(
+    tmp_path: Path, monkeypatch
+) -> None:
+    temp_root = Path(tempfile.gettempdir()).resolve()
+    default_resolved = DEFAULT_MODEL_CACHE_DIR.resolve()
+    assert default_resolved != temp_root
+    assert temp_root not in default_resolved.parents
+
+    monkeypatch.delenv("FASTEMBED_CACHE_PATH", raising=False)
+    assert get_model_cache_dir() == DEFAULT_MODEL_CACHE_DIR
+
+    env_dir = tmp_path / "env-cache"
+    monkeypatch.setenv("FASTEMBED_CACHE_PATH", str(env_dir))
+    assert get_model_cache_dir() == env_dir
+
+    explicit_dir = tmp_path / "explicit-cache"
+    assert get_model_cache_dir(explicit_dir) == explicit_dir

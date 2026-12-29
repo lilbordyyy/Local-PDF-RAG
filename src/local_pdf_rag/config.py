@@ -14,6 +14,17 @@ DEFAULT_ACTIVE_PROFILE_PATH = PROJECT_ROOT / "config" / "hardware_profile.json"
 DEFAULT_TIER = "recommended"
 DEFAULT_OLLAMA_URL = "http://127.0.0.1:11434"
 DEFAULT_DATA_DIR = PROJECT_ROOT / "data"
+DEFAULT_MODEL_CACHE_DIR = Path.home() / ".cache" / "local-pdf-rag" / "fastembed"
+
+
+def get_model_cache_dir(cache_dir: Path | str | None = None) -> Path:
+    """Return a persistent local cache directory for FastEmbed ONNX models."""
+    if cache_dir is not None:
+        return Path(cache_dir)
+    env_dir = os.environ.get("FASTEMBED_CACHE_PATH", "").strip()
+    if env_dir:
+        return Path(env_dir)
+    return DEFAULT_MODEL_CACHE_DIR
 
 
 @dataclass(frozen=True)

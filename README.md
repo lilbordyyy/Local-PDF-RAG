@@ -18,7 +18,7 @@
 ## Highlights
 
 - **100% Local & Private:** No cloud APIs or API keys. Indexing, search, and chat run on your machine through Ollama.
-- **Exact Page Citations:** Every answer links back to `[filename, p. X]` using hybrid `BAAI/bge-small-en-v1.5`, Lucene BM25, and a CPU cross-encoder reranker.
+- **Exact Page Citations:** Every answer links back to `[filename, p. X]` using hybrid `BAAI/bge-small-en-v1.5`, Lucene BM25, and an ONNX cross-encoder reranker.
 - **Tables, OCR & Vision:** Reads Markdown tables with `pymupdf4llm`, handles scanned pages via table-aware `RapidOCR`, and inspects diagrams/graphs with Ollama Vision on `4 GB+` presets.
 - **Version `2.0.2` Ready:** Works on Windows, Linux, and macOS with a multi-turn Streamlit chat UI and CLI.
 
@@ -60,7 +60,7 @@ You add PDF files (notes, textbooks, reports) and ask questions in a local chat 
 No. Everything runs on your own computer through Ollama, with no API keys or accounts.
 
 **Does it need internet?**
-Only during first-time setup to download the AI models (~220 MB of search models plus your chosen Ollama model). After that, it works offline.
+Only during first-time setup to download the AI models (~150 MB of ONNX search models plus your chosen Ollama model). After that, it works offline.
 
 **Do I need an expensive GPU or coding skills?**
 No. Run `install.ps1` once, pick your PC tier (even an 8 GB RAM laptop works on the Minimum preset), and launch the chat UI with `run.ps1`.
@@ -79,11 +79,11 @@ flowchart LR
   Parse -->|sparse page| OCR["RapidOCR (table-aware)"]
   Parse --> Chunk["Chunker (900 chars, 120 overlap)"]
   OCR --> Chunk
-  Chunk --> Emb["bge-small-en-v1.5 (CPU) → FAISS IndexFlatIP"]
+  Chunk --> Emb["bge-small-en-v1.5 (ONNX CPU) → FAISS IndexFlatIP"]
   Chunk --> BM25["BM25 tokenizer → Lucene BM25"]
   Emb --> RRF["RRF fusion"]
   BM25 --> RRF
-  RRF --> Rerank["Cross-Encoder Reranker (CPU)"]
+  RRF --> Rerank["Cross-Encoder Reranker (ONNX CPU)"]
   Rerank --> Ollama["Ollama /api/chat (Vision) or /api/generate"]
   Ollama --> Out["Answer + [filename, p. X]"]
 ```
@@ -95,10 +95,11 @@ flowchart LR
 
 - `install.ps1` checks for `uv` and `Ollama` (offers to install missing tools via `winget`, refreshes the session `PATH`, or pass `-AutoInstall`), runs `uv sync --frozen`, asks for your PC tier (`1` Minimum / `2` Recommended / `3` Best), pulls the matching model, and saves `config/hardware_profile.json`.
 - `run.ps1` checks Ollama (starts it in the background if stopped) and launches Streamlit. Pressing `Ctrl+C` stops Streamlit and any Ollama process started by `run.ps1`; pass `-KeepOllama` to keep that process running, or `-StopAllOllama` to stop all Ollama processes.
-- The first time you index a PDF, `BAAI/bge-small-en-v1.5` (~130 MB) is downloaded once from Hugging Face and cached locally. The first time you ask a question with smart reranking enabled, `cross-encoder/ms-marco-MiniLM-L-6-v2` (~90 MB) is cached the same way. After that, indexing and search run offline.
+- The first time you index a PDF, `BAAI/bge-small-en-v1.5` (~67 MB ONNX) is downloaded once and cached in `~/.cache/local-pdf-rag/fastembed` (override with `FASTEMBED_CACHE_PATH`). The first time you ask a question with smart reranking enabled, `Xenova/ms-marco-MiniLM-L-6-v2` (~80 MB ONNX) is cached in the same folder. FastEmbed loads cached models with `local_files_only=True` first and falls back to download only on a cache miss, so indexing and search run offline after setup.
 - On Recommended and Best presets, Ollama Vision inspects up to 2 retrieved page images directly for graphs, diagrams, and tables.
 - Data is stored locally in `data/library/` (per-PDF chunk metadata and vectors), `data/files/` (local PDF copies used by Vision page reading), and `data/index/` (FAISS index and embedding model metadata).
-- **Upgrading from `v1.x` to `v2.0.0`:** delete `data\` (or run `uninstall.ps1` and pick option 1) and re-add your PDFs so vectors use `BAAI/bge-small-en-v1.5` and `data/files/` is populated for Vision.
+- **Upgrading from `v2.0.x` (PyTorch) to FastEmbed ONNX:** existing `v2.0.x` FAISS indexes built with `BAAI/bge-small-en-v1.5` remain compatible (no re-index required). Run `uninstall.ps1` if you want to remove the old Hugging Face PyTorch cache.
+- **Upgrading from `v1.x`:** delete `data\` (or run `uninstall.ps1` and pick option 1) and re-add your PDFs so vectors use `BAAI/bge-small-en-v1.5` and `data/files/` is populated for Vision.
 
 </details>
 
@@ -195,17 +196,28 @@ Sample MCP client configuration:
 Run the evaluation harness yourself:
 
 ```powershell
-uv run python eval/run_eval.py
+uv run python eval/run_eval.py --skip-llm
+uv run python eval/run_eval.py --skip-llm --rerank
 ```
 
-Small smoke benchmark baseline (`v1.2.1`, before the `v2.0.0` `bge-small` + reranker + Vision upgrade) on 2 synthetic study PDFs (`physics_mechanics.pdf`, `intro_statistics.pdf`, 16 chunks, 20 Q&A pairs) recorded in `eval/results.json`. Because 16 chunks is small, treat this as a regression check rather than a large-corpus accuracy benchmark. Re-run `eval/run_eval.py` locally to measure `v2.0.0` models on your machine.
+CPU retrieval smoke benchmark on the 2 bundled study PDFs (`physics_mechanics.pdf`, `intro_statistics.pdf`, 20 Q&A pairs) comparing FastEmbed ONNX (`BAAI/bge-small-en-v1.5` + `Xenova/ms-marco-MiniLM-L-6-v2`) against the previous CPU PyTorch (`sentence-transformers`) stack on Windows. Treat this small corpus as a regression check rather than a large-corpus accuracy benchmark.
 
-| Retrieval Mode | Recall@1 | Recall@3 | Recall@5 | Avg CPU Latency |
-| :--- | :--- | :--- | :--- | :--- |
-| Semantic Only (FAISS, `all-MiniLM-L6-v2`) | `95.00%` | `100.00%` | `100.00%` | `5.09 ms` |
-| Hybrid (Lucene BM25 + FAISS RRF) | `95.00%` | `100.00%` | `100.00%` | `4.97 ms` |
+| Retrieval Mode | Recall@1 | Recall@3 | Recall@5 | PyTorch CPU | FastEmbed ONNX CPU |
+| :--- | :--- | :--- | :--- | :--- | :--- |
+| Semantic Only (`BAAI/bge-small-en-v1.5`) | `90.00%` | `95.00%` | `100.00%` | `9.13 ms` | `3.91 ms` |
+| Hybrid (Lucene BM25 + FAISS RRF) | `85.00%` | `95.00%` | `100.00%` | `9.33 ms` | `5.50 ms` |
+| Semantic + Cross-Encoder Rerank | `95.00%` | `95.00%` | `95.00%` | `76.53 ms` | `55.66 ms` |
+| Hybrid + Cross-Encoder Rerank | `95.00%` | `95.00%` | `95.00%` | `76.60 ms` | `54.99 ms` |
 
-| Generation Model | Retrieval Mode | Citation Accuracy | Avg Latency | Errors |
+Footprint and cold-start comparison on the same machine:
+
+| Metric | PyTorch CPU | FastEmbed ONNX CPU |
+| :--- | :--- | :--- |
+| `.venv` disk size | `1,549.7 MB` | `733.0 MB` (`-52.7%`) |
+| Cold import (median) | `5,139 ms` | `539 ms` (`9.5x` faster) |
+| Cold first embed (median) | `5,292 ms` | `709 ms` (`7.5x` faster) |
+
+| Generation Model (`eval/results.json` baseline) | Retrieval Mode | Citation Accuracy | Avg Latency | Errors |
 | :--- | :--- | :--- | :--- | :--- |
 | `qwen2.5:3b` (Recommended, 4 GB preset) | Hybrid | `100.00%` (20/20) | `2,623.63 ms` | `0` |
 

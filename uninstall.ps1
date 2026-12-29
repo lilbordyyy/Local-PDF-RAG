@@ -116,12 +116,19 @@ else {
     }
 }
 
-# 3. Cached Hugging Face retrieval models
+# 3. Cached local retrieval models (FastEmbed ONNX + legacy Hugging Face)
+$FastEmbedCacheDir = Join-Path $env:USERPROFILE '.cache\local-pdf-rag\fastembed'
+if (Test-Path -LiteralPath $FastEmbedCacheDir) {
+    if (Confirm-Action -Prompt 'Remove cached FastEmbed ONNX models (~150 MB)?') {
+        Remove-SafePath -Path $FastEmbedCacheDir -Label 'FastEmbed ONNX model cache'
+    }
+}
+
 $HfHubDir = Join-Path $env:USERPROFILE '.cache\huggingface\hub'
 $HfModels = @(
-    @{ Dir = 'models--BAAI--bge-small-en-v1.5'; Label = 'BAAI/bge-small-en-v1.5 embedder (~130 MB)' },
-    @{ Dir = 'models--cross-encoder--ms-marco-MiniLM-L-6-v2'; Label = 'ms-marco-MiniLM-L-6-v2 reranker (~90 MB)' },
-    @{ Dir = 'models--sentence-transformers--all-MiniLM-L6-v2'; Label = 'legacy all-MiniLM-L6-v2 embedder (~90 MB)' }
+    @{ Dir = 'models--BAAI--bge-small-en-v1.5'; Label = 'legacy HF BAAI/bge-small-en-v1.5 embedder (~130 MB)' },
+    @{ Dir = 'models--cross-encoder--ms-marco-MiniLM-L-6-v2'; Label = 'legacy HF ms-marco-MiniLM-L-6-v2 reranker (~90 MB)' },
+    @{ Dir = 'models--sentence-transformers--all-MiniLM-L6-v2'; Label = 'legacy HF all-MiniLM-L6-v2 embedder (~90 MB)' }
 )
 foreach ($Item in $HfModels) {
     $TargetDir = Join-Path $HfHubDir $Item.Dir

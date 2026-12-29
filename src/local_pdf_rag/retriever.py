@@ -10,8 +10,9 @@ from typing import Literal, Protocol
 
 from rank_bm25 import BM25Okapi
 
+from local_pdf_rag.config import get_model_cache_dir
 from local_pdf_rag.ingest import Chunk
-from local_pdf_rag.store import SearchResult, VectorStore
+from local_pdf_rag.store import SearchResult, VectorStore, _is_cache_miss_error
 
 RetrievalMode = Literal["semantic", "hybrid"]
 
@@ -66,17 +67,17 @@ class Reranker(Protocol):
 
 
 class CrossEncoderReranker:
-    """Lazy CPU cross-encoder reranker backed by sentence-transformers."""
+    """Lazy CPU cross-encoder reranker backed by FastEmbed and ONNX Runtime."""
 
     def __init__(
         self,
-        model_name: str = "cross-encoder/ms-marco-MiniLM-L-6-v2",
-        device: str = "cpu",
-        max_length: int = 256,
+        model_name: str = "Xenova/ms-marco-MiniLM-L-6-v2",
+        cache_dir: Path | str | None = None,
+        threads: int | None = None,
     ) -> None:
         self.model_name = model_name
-        self.device = device
-        self.max_length = max_length
+        self.cache_dir = get_model_cache_dir(cache_dir)
+        self.threads = threads
         self._model = None
         self._lock = threading.Lock()
 
@@ -84,31 +85,30 @@ class CrossEncoderReranker:
         if self._model is None:
             with self._lock:
                 if self._model is None:
-                    from sentence_transformers import CrossEncoder
+                    from fastembed.rerank.cross_encoder import TextCrossEncoder
 
+                    self.cache_dir.mkdir(parents=True, exist_ok=True)
+                    kwargs: dict[str, object] = {
+                        "model_name": self.model_name,
+                        "cache_dir": str(self.cache_dir),
+                        "providers": ["CPUExecutionProvider"],
+                    }
+                    if self.threads is not None:
+                        kwargs["threads"] = self.threads
                     try:
-                        self._model = CrossEncoder(
-                            self.model_name,
-                            device=self.device,
-                            max_length=self.max_length,
-                            local_files_only=True,
-                        )
-                    except OSError:
-                        self._model = CrossEncoder(
-                            self.model_name,
-                            device=self.device,
-                            max_length=self.max_length,
-                            local_files_only=False,
-                        )
+                        self._model = TextCrossEncoder(local_files_only=True, **kwargs)
+                    except (OSError, ValueError) as exc:
+                        if not _is_cache_miss_error(exc):
+                            raise
+                        self._model = TextCrossEncoder(local_files_only=False, **kwargs)
         return self._model
 
     def score(self, query: str, texts: list[str]) -> list[float]:
         if not texts:
             return []
         model = self._get_model()
-        pairs = [(query, text) for text in texts]
-        raw = model.predict(pairs, batch_size=32, show_progress_bar=False)
-        return [float(val) for val in raw]
+        raw = model.rerank(query, texts, batch_size=32)
+        return [float(score) for score in raw]
 
 
 class HybridRetriever:

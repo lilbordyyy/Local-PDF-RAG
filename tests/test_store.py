@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from pathlib import Path
 
+import numpy as np
 import pytest
 from conftest import FakeEmbedder, make_pdf
 
@@ -497,74 +498,118 @@ def test_non_batch_manifest_failure_cleans_staged_files(tmp_path: Path) -> None:
     assert list((data_dir / "files").glob("*.pdf")) == []
 
 
-def test_sentence_transformer_embedder_loads_cached_model_locally_first() -> None:
+def test_fastembed_embedder_loads_cached_model_locally_first(tmp_path: Path) -> None:
     import sys
     from types import SimpleNamespace
     from unittest.mock import MagicMock, patch
 
-    from local_pdf_rag.store import SentenceTransformerEmbedder
+    from local_pdf_rag.store import FastEmbedEmbedder
 
-    fake_model = object()
-    mock_st = MagicMock(return_value=fake_model)
-    embedder = SentenceTransformerEmbedder()
+    cache_dir = tmp_path / "fastembed-cache"
+    fake_model = SimpleNamespace(
+        embed=MagicMock(return_value=iter([[3.0, 4.0], [0.0, 2.0]]))
+    )
+    mock_embedding = MagicMock(return_value=fake_model)
+    embedder = FastEmbedEmbedder(cache_dir=cache_dir)
 
-    fake_module = SimpleNamespace(SentenceTransformer=mock_st)
-    with patch.dict(sys.modules, {"sentence_transformers": fake_module}):
+    fake_module = SimpleNamespace(TextEmbedding=mock_embedding)
+    with patch.dict(sys.modules, {"fastembed": fake_module}):
         first = embedder._get_model()
         second = embedder._get_model()
+        vectors = embedder.embed(["first", "second"])
 
     assert first is fake_model
     assert second is fake_model
-    mock_st.assert_called_once_with(
-        "BAAI/bge-small-en-v1.5",
-        device="cpu",
+    assert cache_dir.is_dir()
+    mock_embedding.assert_called_once_with(
         local_files_only=True,
+        model_name="BAAI/bge-small-en-v1.5",
+        cache_dir=str(cache_dir),
+        providers=["CPUExecutionProvider"],
     )
+    fake_model.embed.assert_called_once_with(["first", "second"], batch_size=64)
+    assert vectors.dtype == np.float32
+    np.testing.assert_allclose(vectors, [[0.6, 0.8], [0.0, 1.0]])
 
 
-def test_sentence_transformer_embedder_falls_back_on_cache_miss() -> None:
+@pytest.mark.parametrize(
+    "cache_error",
+    [
+        ValueError("Could not load model BAAI/bge-small-en-v1.5 from any source."),
+        OSError("not in local cache"),
+    ],
+)
+def test_fastembed_embedder_falls_back_on_cache_miss(
+    tmp_path: Path, cache_error: Exception
+) -> None:
     import sys
     from types import SimpleNamespace
     from unittest.mock import MagicMock, call, patch
 
-    from local_pdf_rag.store import SentenceTransformerEmbedder
+    from local_pdf_rag.store import FastEmbedEmbedder
 
+    cache_dir = tmp_path / "fastembed-cache"
     fake_model = object()
-    mock_st = MagicMock(side_effect=[OSError("not in local cache"), fake_model])
-    embedder = SentenceTransformerEmbedder(model_name="BAAI/bge-small-en-v1.5", device="cpu")
+    mock_embedding = MagicMock(side_effect=[cache_error, fake_model])
+    embedder = FastEmbedEmbedder(
+        model_name="BAAI/bge-small-en-v1.5",
+        cache_dir=cache_dir,
+        threads=4,
+    )
 
-    fake_module = SimpleNamespace(SentenceTransformer=mock_st)
-    with patch.dict(sys.modules, {"sentence_transformers": fake_module}):
+    fake_module = SimpleNamespace(TextEmbedding=mock_embedding)
+    with patch.dict(sys.modules, {"fastembed": fake_module}):
         loaded = embedder._get_model()
 
     assert loaded is fake_model
-    assert mock_st.call_args_list == [
-        call("BAAI/bge-small-en-v1.5", device="cpu", local_files_only=True),
-        call("BAAI/bge-small-en-v1.5", device="cpu", local_files_only=False),
+    assert mock_embedding.call_args_list == [
+        call(
+            local_files_only=True,
+            model_name="BAAI/bge-small-en-v1.5",
+            cache_dir=str(cache_dir),
+            providers=["CPUExecutionProvider"],
+            threads=4,
+        ),
+        call(
+            local_files_only=False,
+            model_name="BAAI/bge-small-en-v1.5",
+            cache_dir=str(cache_dir),
+            providers=["CPUExecutionProvider"],
+            threads=4,
+        ),
     ]
 
 
-def test_sentence_transformer_embedder_does_not_fallback_on_non_os_error() -> None:
+@pytest.mark.parametrize(
+    "fatal_error",
+    [
+        RuntimeError("unexpected init failure"),
+        ValueError("Model bad/model is not supported in TextEmbedding."),
+    ],
+)
+def test_fastembed_embedder_does_not_fallback_on_non_cache_error(
+    tmp_path: Path, fatal_error: Exception
+) -> None:
     import sys
     from types import SimpleNamespace
     from unittest.mock import MagicMock, patch
 
-    from local_pdf_rag.store import SentenceTransformerEmbedder
+    from local_pdf_rag.store import FastEmbedEmbedder
 
-    mock_st = MagicMock(side_effect=RuntimeError("unexpected init failure"))
-    embedder = SentenceTransformerEmbedder()
+    cache_dir = tmp_path / "fastembed-cache"
+    mock_embedding = MagicMock(side_effect=fatal_error)
+    embedder = FastEmbedEmbedder(cache_dir=cache_dir)
 
-    fake_module = SimpleNamespace(SentenceTransformer=mock_st)
+    fake_module = SimpleNamespace(TextEmbedding=mock_embedding)
     with (
-        patch.dict(sys.modules, {"sentence_transformers": fake_module}),
-        pytest.raises(RuntimeError, match="unexpected init failure"),
+        patch.dict(sys.modules, {"fastembed": fake_module}),
+        pytest.raises(type(fatal_error)),
     ):
         embedder._get_model()
 
-    mock_st.assert_called_once_with(
-        "BAAI/bge-small-en-v1.5",
-        device="cpu",
+    mock_embedding.assert_called_once_with(
         local_files_only=True,
+        model_name="BAAI/bge-small-en-v1.5",
+        cache_dir=str(cache_dir),
+        providers=["CPUExecutionProvider"],
     )
-
-

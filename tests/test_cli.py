@@ -64,7 +64,7 @@ def test_cli_query_with_rerank_flag(tmp_path: Path, capsys) -> None:
         assert "[notes.pdf, p. 1]" in capsys.readouterr().out
 
 
-@patch("local_pdf_rag.store.SentenceTransformerEmbedder", FakeEmbedder)
+@patch("local_pdf_rag.store.FastEmbedEmbedder", FakeEmbedder)
 def test_cli_empty_library(tmp_path: Path, capsys) -> None:
     data_dir = str(tmp_path / "store")
 
@@ -75,7 +75,7 @@ def test_cli_empty_library(tmp_path: Path, capsys) -> None:
     assert capsys.readouterr().out.strip() == "No matching chunks found."
 
 
-@patch("local_pdf_rag.store.SentenceTransformerEmbedder", FakeEmbedder)
+@patch("local_pdf_rag.store.FastEmbedEmbedder", FakeEmbedder)
 def test_cli_missing_pdf(tmp_path: Path, capsys) -> None:
     data_dir = str(tmp_path / "store")
     missing = tmp_path / "missing.pdf"

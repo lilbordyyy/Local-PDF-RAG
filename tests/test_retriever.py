@@ -207,81 +207,126 @@ def test_reranker_receives_filename_stem_without_mutating_chunk_text(tmp_path: P
     assert hits[0].score == 10.0
 
 
-def test_cross_encoder_reranker_loads_cached_model_locally_first() -> None:
+def _fake_fastembed_ce_modules(mock_ce):
+    from types import ModuleType
+
+    fastembed_module = ModuleType("fastembed")
+    fastembed_module.__path__ = []
+    rerank_module = ModuleType("fastembed.rerank")
+    rerank_module.__path__ = []
+    cross_encoder_module = ModuleType("fastembed.rerank.cross_encoder")
+    cross_encoder_module.TextCrossEncoder = mock_ce
+    fastembed_module.rerank = rerank_module
+    rerank_module.cross_encoder = cross_encoder_module
+    return {
+        "fastembed": fastembed_module,
+        "fastembed.rerank": rerank_module,
+        "fastembed.rerank.cross_encoder": cross_encoder_module,
+    }
+
+
+def test_cross_encoder_reranker_loads_cached_model_locally_first(tmp_path: Path) -> None:
     import sys
     from types import SimpleNamespace
     from unittest.mock import MagicMock, patch
 
     from local_pdf_rag.retriever import CrossEncoderReranker
 
-    fake_model = object()
+    cache_dir = tmp_path / "fastembed-cache"
+    fake_model = SimpleNamespace(
+        rerank=MagicMock(return_value=iter([-1.24, -10.6]))
+    )
     mock_ce = MagicMock(return_value=fake_model)
-    reranker = CrossEncoderReranker()
+    reranker = CrossEncoderReranker(cache_dir=cache_dir)
 
-    with patch.dict(sys.modules, {"sentence_transformers": SimpleNamespace(CrossEncoder=mock_ce)}):
+    with patch.dict(sys.modules, _fake_fastembed_ce_modules(mock_ce)):
         first = reranker._get_model()
         second = reranker._get_model()
+        scores = reranker.score("query", ["doc one", "doc two"])
 
     assert first is fake_model
     assert second is fake_model
+    assert cache_dir.is_dir()
     mock_ce.assert_called_once_with(
-        "cross-encoder/ms-marco-MiniLM-L-6-v2",
-        device="cpu",
-        max_length=256,
         local_files_only=True,
+        model_name="Xenova/ms-marco-MiniLM-L-6-v2",
+        cache_dir=str(cache_dir),
+        providers=["CPUExecutionProvider"],
     )
+    fake_model.rerank.assert_called_once_with("query", ["doc one", "doc two"], batch_size=32)
+    assert scores == [-1.24, -10.6]
 
 
-def test_cross_encoder_reranker_falls_back_on_cache_miss() -> None:
+@pytest.mark.parametrize(
+    "cache_error",
+    [
+        ValueError("Could not load model Xenova/ms-marco-MiniLM-L-6-v2 from any source."),
+        OSError("not in local cache"),
+    ],
+)
+def test_cross_encoder_reranker_falls_back_on_cache_miss(
+    tmp_path: Path, cache_error: Exception
+) -> None:
     import sys
-    from types import SimpleNamespace
     from unittest.mock import MagicMock, call, patch
 
     from local_pdf_rag.retriever import CrossEncoderReranker
 
+    cache_dir = tmp_path / "fastembed-cache"
     fake_model = object()
-    mock_ce = MagicMock(side_effect=[OSError("not in local cache"), fake_model])
-    reranker = CrossEncoderReranker(max_length=256)
+    mock_ce = MagicMock(side_effect=[cache_error, fake_model])
+    reranker = CrossEncoderReranker(cache_dir=cache_dir, threads=2)
 
-    with patch.dict(sys.modules, {"sentence_transformers": SimpleNamespace(CrossEncoder=mock_ce)}):
+    with patch.dict(sys.modules, _fake_fastembed_ce_modules(mock_ce)):
         loaded = reranker._get_model()
 
     assert loaded is fake_model
     assert mock_ce.call_args_list == [
         call(
-            "cross-encoder/ms-marco-MiniLM-L-6-v2",
-            device="cpu",
-            max_length=256,
             local_files_only=True,
+            model_name="Xenova/ms-marco-MiniLM-L-6-v2",
+            cache_dir=str(cache_dir),
+            providers=["CPUExecutionProvider"],
+            threads=2,
         ),
         call(
-            "cross-encoder/ms-marco-MiniLM-L-6-v2",
-            device="cpu",
-            max_length=256,
             local_files_only=False,
+            model_name="Xenova/ms-marco-MiniLM-L-6-v2",
+            cache_dir=str(cache_dir),
+            providers=["CPUExecutionProvider"],
+            threads=2,
         ),
     ]
 
 
-def test_cross_encoder_reranker_does_not_fallback_on_non_os_error() -> None:
+@pytest.mark.parametrize(
+    "fatal_error",
+    [
+        RuntimeError("unexpected init failure"),
+        ValueError("Model bad/model is not supported in TextCrossEncoder."),
+    ],
+)
+def test_cross_encoder_reranker_does_not_fallback_on_non_cache_error(
+    tmp_path: Path, fatal_error: Exception
+) -> None:
     import sys
-    from types import SimpleNamespace
     from unittest.mock import MagicMock, patch
 
     from local_pdf_rag.retriever import CrossEncoderReranker
 
-    mock_ce = MagicMock(side_effect=RuntimeError("unexpected init failure"))
-    reranker = CrossEncoderReranker()
+    cache_dir = tmp_path / "fastembed-cache"
+    mock_ce = MagicMock(side_effect=fatal_error)
+    reranker = CrossEncoderReranker(cache_dir=cache_dir)
 
     with (
-        patch.dict(sys.modules, {"sentence_transformers": SimpleNamespace(CrossEncoder=mock_ce)}),
-        pytest.raises(RuntimeError, match="unexpected init failure"),
+        patch.dict(sys.modules, _fake_fastembed_ce_modules(mock_ce)),
+        pytest.raises(type(fatal_error)),
     ):
         reranker._get_model()
 
     mock_ce.assert_called_once_with(
-        "cross-encoder/ms-marco-MiniLM-L-6-v2",
-        device="cpu",
-        max_length=256,
         local_files_only=True,
+        model_name="Xenova/ms-marco-MiniLM-L-6-v2",
+        cache_dir=str(cache_dir),
+        providers=["CPUExecutionProvider"],
     )

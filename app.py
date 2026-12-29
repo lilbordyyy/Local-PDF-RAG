@@ -26,7 +26,7 @@ from local_pdf_rag.llm import (
 from local_pdf_rag.retriever import CrossEncoderReranker, HybridRetriever, RetrievalMode
 from local_pdf_rag.store import (
     EmbeddingModelMismatchError,
-    SentenceTransformerEmbedder,
+    FastEmbedEmbedder,
     VectorStore,
 )
 from local_pdf_rag.vision import (
@@ -41,9 +41,9 @@ TIER_ORDER = ("minimum", "recommended", "best")
 
 
 @st.cache_resource(show_spinner=False)
-def _get_embedder() -> SentenceTransformerEmbedder:
-    """Share a single CPU embedding model instance across browser tabs."""
-    return SentenceTransformerEmbedder()
+def _get_embedder() -> FastEmbedEmbedder:
+    """Share a single embedding model instance across browser tabs."""
+    return FastEmbedEmbedder()
 
 
 def _get_store() -> VectorStore:

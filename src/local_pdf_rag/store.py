@@ -1,4 +1,4 @@
-"""CPU embedding wrapper and persistent FAISS vector store."""
+"""FastEmbed wrapper and persistent FAISS vector store."""
 
 from __future__ import annotations
 
@@ -21,6 +21,7 @@ from typing import Protocol
 import faiss
 import numpy as np
 
+from local_pdf_rag.config import get_model_cache_dir
 from local_pdf_rag.ingest import (
     DEFAULT_CHUNK_OVERLAP,
     DEFAULT_CHUNK_SIZE,
@@ -146,12 +147,28 @@ def _file_sig(path: Path) -> tuple[int, int] | None:
         return None
 
 
-class SentenceTransformerEmbedder:
-    """Lazy SentenceTransformer embedder pinned to CPU by default."""
+def _is_cache_miss_error(exc: Exception) -> bool:
+    """Return True when an offline model load error indicates a local cache miss."""
+    if isinstance(exc, OSError):
+        return True
+    if isinstance(exc, ValueError):
+        msg = str(exc).lower()
+        return "not supported" not in msg and "not available" not in msg
+    return False
 
-    def __init__(self, model_name: str = "BAAI/bge-small-en-v1.5", device: str = "cpu") -> None:
+
+class FastEmbedEmbedder:
+    """Lazy CPU ONNX embedding model backed by FastEmbed."""
+
+    def __init__(
+        self,
+        model_name: str = "BAAI/bge-small-en-v1.5",
+        cache_dir: Path | str | None = None,
+        threads: int | None = None,
+    ) -> None:
         self.model_name = model_name
-        self.device = device
+        self.cache_dir = get_model_cache_dir(cache_dir)
+        self.threads = threads
         self._model = None
         self._lock = threading.Lock()
 
@@ -159,33 +176,29 @@ class SentenceTransformerEmbedder:
         if self._model is None:
             with self._lock:
                 if self._model is None:
-                    from sentence_transformers import SentenceTransformer
+                    from fastembed import TextEmbedding
 
+                    self.cache_dir.mkdir(parents=True, exist_ok=True)
+                    kwargs: dict[str, object] = {
+                        "model_name": self.model_name,
+                        "cache_dir": str(self.cache_dir),
+                        "providers": ["CPUExecutionProvider"],
+                    }
+                    if self.threads is not None:
+                        kwargs["threads"] = self.threads
                     try:
-                        self._model = SentenceTransformer(
-                            self.model_name,
-                            device=self.device,
-                            local_files_only=True,
-                        )
-                    except OSError:
-                        self._model = SentenceTransformer(
-                            self.model_name,
-                            device=self.device,
-                            local_files_only=False,
-                        )
+                        self._model = TextEmbedding(local_files_only=True, **kwargs)
+                    except (OSError, ValueError) as exc:
+                        if not _is_cache_miss_error(exc):
+                            raise
+                        self._model = TextEmbedding(local_files_only=False, **kwargs)
         return self._model
 
     def embed(self, texts: list[str]) -> np.ndarray:
         if not texts:
             return np.empty((0, 0), dtype=np.float32)
         model = self._get_model()
-        raw = model.encode(
-            texts,
-            batch_size=64,
-            convert_to_numpy=True,
-            normalize_embeddings=True,
-            show_progress_bar=False,
-        )
+        raw = np.asarray(list(model.embed(texts, batch_size=64)), dtype=np.float32)
         return _normalize_vectors(raw)
 
 
@@ -210,7 +223,7 @@ class VectorStore:
         self.chunks_path = self.index_dir / "chunks.json"
         self.meta_path = self.index_dir / "meta.json"
         self.lock_path = self.data_dir / ".store.lock"
-        self.embedder: Embedder = embedder or SentenceTransformerEmbedder()
+        self.embedder: Embedder = embedder or FastEmbedEmbedder()
 
         self._manifest: dict[str, str] = {}
         self._index: faiss.IndexFlatIP | None = None
