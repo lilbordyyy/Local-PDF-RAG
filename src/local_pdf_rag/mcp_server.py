@@ -8,7 +8,7 @@ import logging
 import os
 import sys
 from dataclasses import dataclass
-from pathlib import Path
+from pathlib import Path, PurePosixPath, PureWindowsPath
 from typing import Any, Literal
 
 import pymupdf
@@ -89,6 +89,7 @@ def _validate_source_name(source: str) -> str:
     if not isinstance(source, str):
         raise ValueError("source must be a string")
     cleaned = source.strip()
+    win_path = PureWindowsPath(cleaned)
     if (
         not cleaned
         or cleaned in {".", ".."}
@@ -96,7 +97,9 @@ def _validate_source_name(source: str) -> str:
         or "\\" in cleaned
         or "\x00" in cleaned
         or ".." in cleaned
-        or Path(cleaned).name != cleaned
+        or bool(win_path.drive)
+        or win_path.name != cleaned
+        or PurePosixPath(cleaned).name != cleaned
     ):
         raise ValueError(f"Invalid source filename: {source!r}")
     return cleaned
@@ -267,14 +270,10 @@ class PdfLibraryMcpService:
                     png_bytes=None,
                 )
 
-            doc = pymupdf.open(str(pdf_path))
-            if doc.is_encrypted and not doc.authenticate(""):
-                doc.close()
-                raise ValueError(f"PDF is password-protected: {clean_source}")
-            try:
+            with pymupdf.open(str(pdf_path)) as doc:
+                if doc.is_encrypted and not doc.authenticate(""):
+                    raise ValueError(f"PDF is password-protected: {clean_source}")
                 total_pages = len(doc)
-            finally:
-                doc.close()
 
             if page > total_pages:
                 raise ValueError(

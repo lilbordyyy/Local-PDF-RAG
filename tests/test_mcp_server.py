@@ -6,7 +6,7 @@ import asyncio
 import base64
 import importlib.util
 import json
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from unittest.mock import MagicMock, patch
 
 import pymupdf
@@ -233,6 +233,17 @@ def test_service_validates_inputs_and_blocks_path_traversal(tmp_path: Path) -> N
     store._manifest["escape.pdf"] = "../outside"
     with pytest.raises(ValueError, match="not available to render an image"):
         service.read_pdf_page("escape.pdf", page=1, include_image=True)
+
+
+def test_validate_source_name_rejects_windows_drives_on_posix(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Reject Windows drive-relative filenames even when running on POSIX hosts."""
+    monkeypatch.setattr(mcp_server, "Path", PurePosixPath)
+    for bad_source in ("C:secret.pdf", "c:secret.pdf", "C:"):
+        with pytest.raises(ValueError, match="Invalid source filename"):
+            mcp_server._validate_source_name(bad_source)
+    assert mcp_server._validate_source_name("notes.pdf") == "notes.pdf"
 
 
 def test_service_strict_stdout_hygiene(tmp_path: Path, capsys) -> None:
