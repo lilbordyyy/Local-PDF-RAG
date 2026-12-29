@@ -41,6 +41,30 @@ def test_active_profile_defaults_and_roundtrip(tmp_path: Path) -> None:
     loaded = load_active_profile(profile_path=profile_path)
     assert loaded.id == "minimum"
     assert loaded.model == "qwen2.5:1.5b"
+    assert loaded.custom_model is None
+
+
+def test_active_profile_persists_custom_installed_model_on_preset(tmp_path: Path) -> None:
+    from dataclasses import replace
+
+    profile_path = tmp_path / "hardware_profile.json"
+    recommended = load_profiles()["recommended"]
+    custom = replace(recommended, model="qwen3:4b", custom_model="qwen3:4b", vision=False)
+    save_active_profile(custom, profile_path=profile_path)
+
+    loaded = load_active_profile(profile_path=profile_path)
+    assert loaded.id == "recommended"
+    assert loaded.model == "qwen3:4b"
+    assert loaded.custom_model == "qwen3:4b"
+    assert loaded.vision is False
+    assert loaded.num_ctx == 4096
+
+    # Reverting back to built-in preset clears custom_model.
+    save_active_profile(recommended, profile_path=profile_path)
+    restored = load_active_profile(profile_path=profile_path)
+    assert restored.model == "gemma3:4b"
+    assert restored.custom_model is None
+    assert restored.vision is True
 
 
 def test_corrupt_profile_falls_back_to_recommended(tmp_path: Path) -> None:

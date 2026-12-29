@@ -277,3 +277,70 @@ def test_app_visual_citation_highlighter_preview_and_page_navigation(tmp_path: P
         assert not at.exception
         assert "active_page_preview" not in at.session_state
         assert len(at.image) == 0
+
+
+def test_app_dynamic_ollama_model_picker_and_reasoning_expander(tmp_path: Path) -> None:
+    from streamlit.testing.v1 import AppTest
+
+    import local_pdf_rag.llm as rag_llm
+
+    data_dir = tmp_path / "store"
+    profile_path = tmp_path / "hardware_profile.json"
+    profile_path.write_text(json.dumps({"tier": "minimum"}), encoding="utf-8")
+
+    def fake_model_info(self, model, **kwargs):
+        if model == "qwen3-vl:8b":
+            return rag_llm.ModelInfo(
+                model=model,
+                vision=True,
+                thinking=True,
+                context_length=65536,
+            )
+        return rag_llm.ModelInfo(model=model, vision=False, thinking=False, context_length=2048)
+
+    with (
+        _isolated_apptest_env(data_dir=data_dir, profile_path=profile_path) as mocks,
+        patch.object(rag_llm.OllamaClient, "get_model_info", fake_model_info),
+    ):
+        mocks.check_status.return_value = rag_llm.OllamaStatus(
+            running=True,
+            models=["qwen2.5:1.5b", "qwen3-vl:8b"],
+        )
+        at = AppTest.from_file(str(ROOT_DIR / "app.py"))
+        at.session_state["chat_history"] = [
+            {
+                "question": "Explain V = IR",
+                "answer": "Voltage equals current times resistance [notes.pdf, p. 1].",
+                "found": True,
+                "citations": ["notes.pdf, p. 1"],
+                "unverified_citations": [],
+                "used_vision": False,
+                "reasoning": "Check Ohms law definition on page 1.",
+                "inspected_pages": [],
+                "sources": [],
+            }
+        ]
+        at.run(timeout=15)
+        assert not at.exception
+        # Reasoning block renders in collapsed expander.
+        assert any("Check Ohms law definition" in md.value for md in at.markdown)
+
+        # Pick locally installed Vision + Thinking model from /api/tags.
+        model_box = next(sb for sb in at.sidebar.selectbox if sb.label == "Ollama model")
+        assert "qwen3-vl:8b" in model_box.options
+        model_box.select("qwen3-vl:8b").run(timeout=15)
+        assert not at.exception
+
+        saved = json.loads(profile_path.read_text(encoding="utf-8"))
+        assert saved["tier"] == "minimum"
+        assert saved["custom_model"] == "qwen3-vl:8b"
+        assert saved["model"] == "qwen3-vl:8b"
+        assert saved["vision"] is True
+        # Context stays bounded by hardware preset (2048), not raw 65536.
+        assert saved["num_ctx"] == 2048
+
+        vision_box = next(sb for sb in at.sidebar.selectbox if sb.label == "Vision page reading")
+        assert vision_box.disabled is False
+        reasoning_box = next(cb for cb in at.sidebar.checkbox if cb.label == "Show reasoning")
+        assert reasoning_box.disabled is False
+        assert reasoning_box.value is False

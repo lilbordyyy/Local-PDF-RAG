@@ -1186,6 +1186,11 @@ class VectorStore:
                 raise
 
             self._remove_pdf_file(safe_id)
+            collections_path = self.data_dir / "collections.json"
+            if collections_path.exists():
+                from local_pdf_rag.sessions import CollectionStore
+
+                CollectionStore(self.data_dir).remove_pdf(source)
             self._revision += 1
             self._state_sig = self._current_state_sig()
             return True

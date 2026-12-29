@@ -19,7 +19,9 @@
 
 - **100% Local & Private:** No cloud APIs or API keys. Indexing, search, and chat run on your machine through Ollama.
 - **Exact Page Citations:** Every answer links back to `[filename, p. X]` using hybrid `BAAI/bge-small-en-v1.5` (`FAISS IndexIDMap2`), SQLite WAL/FTS5 BM25, and an ONNX cross-encoder reranker.
-- **Tables, OCR & Vision:** Reads Markdown tables with `pymupdf4llm`, handles scanned pages via table-aware `RapidOCR`, and inspects diagrams/graphs with Ollama Vision on `4 GB+` presets.
+- **Tables, OCR & Vision:** Reads Markdown tables with `pymupdf4llm`, handles scanned pages via table-aware `RapidOCR`, and inspects diagrams/graphs with Ollama Vision on `4 GB+` presets (or any locally installed Vision model picked in Settings).
+- **Dynamic Ollama Models & CLI Q&A:** Pick any locally pulled Ollama model with automatic `/api/show` Vision/reasoning detection, and run grounded `ask` or interactive `chat` sessions right from the terminal.
+- **Persistent Study Workspace:** Saves multi-session chat history locally, groups PDFs into named collections for one-click retrieval filtering, and exports cited Q&A sessions to Markdown (`.md`).
 - **Version `2.0.2` Ready:** Works on Windows, Linux, and macOS with a multi-turn Streamlit chat UI and CLI.
 
 ## Quick Start
@@ -97,7 +99,7 @@ flowchart LR
 - `run.ps1` checks Ollama (starts it in the background if stopped) and launches Streamlit. Pressing `Ctrl+C` stops Streamlit and any Ollama process started by `run.ps1`; pass `-KeepOllama` to keep that process running, or `-StopAllOllama` to stop all Ollama processes.
 - The first time you index a PDF, `BAAI/bge-small-en-v1.5` (~67 MB ONNX) is downloaded once and cached in `~/.cache/local-pdf-rag/fastembed` (override with `FASTEMBED_CACHE_PATH`). The first time you ask a question with smart reranking enabled, `Xenova/ms-marco-MiniLM-L-6-v2` (~80 MB ONNX) is cached in the same folder. FastEmbed loads cached models with `local_files_only=True` first and falls back to download only on a cache miss, so indexing and search run offline after setup.
 - On Recommended and Best presets, Ollama Vision inspects up to 2 retrieved page images directly for graphs, diagrams, and tables.
-- Data is stored locally in `data/index/library.db` (SQLite WAL documents, chunks, embeddings, and FTS5 BM25 index), `data/index/faiss.index` (`FAISS IndexIDMap2` keyed by SQLite chunk ID), and `data/files/` (local PDF copies used by Vision page reading and citation previews). Existing `v2.0.x` `data/library/` stores auto-migrate on first open.
+- Data is stored locally in `data/index/library.db` (SQLite WAL documents, chunks, embeddings, and FTS5 BM25 index), `data/index/faiss.index` (`FAISS IndexIDMap2` keyed by SQLite chunk ID), `data/files/` (local PDF copies used by Vision page reading and citation previews), `data/sessions/` (saved chat sessions without raw image bytes), and `data/collections.json` (named PDF collections). Existing `v2.0.x` `data/library/` stores auto-migrate on first open.
 - **Upgrading from `v2.0.x` (PyTorch) to FastEmbed ONNX:** existing `v2.0.x` FAISS indexes built with `BAAI/bge-small-en-v1.5` remain compatible (no re-index required). Run `uninstall.ps1` if you want to remove the old Hugging Face PyTorch cache.
 - **Upgrading from `v1.x`:** delete `data\` (or run `uninstall.ps1` and pick option 1) and re-add your PDFs so vectors use `BAAI/bge-small-en-v1.5` and `data/files/` is populated for Vision.
 
@@ -112,6 +114,7 @@ Index a single PDF or a folder of PDFs (per-page OCR runs automatically on scann
 uv run local-pdf-rag index path\to\notes.pdf
 uv run local-pdf-rag index path\to\folder --no-ocr
 uv run local-pdf-rag index path\to\notes.pdf --force
+uv run local-pdf-rag index path\to\notes.pdf --pages "1-15"
 ```
 
 List indexed PDFs:
@@ -120,11 +123,19 @@ List indexed PDFs:
 uv run local-pdf-rag list
 ```
 
-Search indexed PDFs (`--mode hybrid` is default; pass `--mode semantic` for vector-only search):
+Search indexed PDFs (`--mode hybrid` is default; pass `--mode semantic` for vector-only search or `--json` for scripts):
 
 ```powershell
 uv run local-pdf-rag query "What does J = F * delta t = delta p represent?" --top-k 5 --rerank
-uv run local-pdf-rag query "Ohms law" --mode semantic --source Physics_Ch4.pdf
+uv run local-pdf-rag query "Ohms law" --mode semantic --source Physics_Ch4.pdf --json
+```
+
+Ask a grounded question with live streaming and verified citations, or start an interactive multi-turn chat:
+
+```powershell
+uv run local-pdf-rag ask "What is linear momentum?" --top-k 5 --rerank
+uv run local-pdf-rag ask "Summarize the table" --vision always --json
+uv run local-pdf-rag chat --model gemma3:4b
 ```
 
 Sample output:
