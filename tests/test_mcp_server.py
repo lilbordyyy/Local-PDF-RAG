@@ -403,3 +403,33 @@ def test_run_mcp_server_invokes_stdio_transport_only(tmp_path: Path) -> None:
     with patch.object(mcp_server, "create_mcp_server", return_value=fake_server):
         run_mcp_server(data_dir=tmp_path)
     fake_server.run.assert_called_once_with(transport="stdio")
+
+
+def test_service_concurrent_calls_preserve_stdout(tmp_path: Path, capsys) -> None:
+    import sys
+    from concurrent.futures import ThreadPoolExecutor
+
+    pdf_path = make_pdf(tmp_path / "physics.pdf", ["Force equals mass times acceleration."])
+    store = VectorStore(data_dir=tmp_path / "store", embedder=_NoisyEmbedder())
+    store.add_pdf(pdf_path, enable_ocr=False)
+    capsys.readouterr()
+
+    service = PdfLibraryMcpService(store, reranker=_FakeReranker("acceleration"))
+    orig_stdout = sys.stdout
+
+    def worker(idx: int) -> None:
+        if idx % 3 == 0:
+            res = service.list_pdfs()
+            assert res["count"] == 1
+        elif idx % 3 == 1:
+            res = service.search_pdfs("acceleration", top_k=2, rerank=True)
+            assert res["count"] == 1
+        else:
+            res = service.read_pdf_page("physics.pdf", page=1)
+            assert "acceleration" in res.text
+
+    with ThreadPoolExecutor(max_workers=6) as pool:
+        list(pool.map(worker, range(18)))
+
+    assert sys.stdout is orig_stdout
+    assert capsys.readouterr().out == ""

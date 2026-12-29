@@ -266,6 +266,7 @@ class _StagedDocument:
     chunks: list[Chunk]
     vectors: np.ndarray
     sha256: str | None
+    is_partial: bool = False
 
 
 class VectorStore:
@@ -303,14 +304,19 @@ class VectorStore:
     @property
     def chunks(self) -> tuple[Chunk, ...]:
         """Read-only view of all indexed chunks queried from SQLite."""
-        self.reload()
-        if not self.db_path.exists():
-            return ()
-        with self._db_connect(readonly=True) as conn:
-            rows = conn.execute(
-                "SELECT chunk_id, source, page, text FROM chunks ORDER BY source, page, id"
-            ).fetchall()
-        return tuple(Chunk(str(r[0]), str(r[1]), int(r[2]), str(r[3])) for r in rows)
+        with self._thread_lock:
+            self.reload()
+            if (
+                self._chunk_count == 0
+                or not self.db_path.exists()
+                or self.db_path.stat().st_size == 0
+            ):
+                return ()
+            with self._db_connect(readonly=True) as conn:
+                rows = conn.execute(
+                    "SELECT chunk_id, source, page, text FROM chunks ORDER BY source, page, id"
+                ).fetchall()
+            return tuple(Chunk(str(r[0]), str(r[1]), int(r[2]), str(r[3])) for r in rows)
 
     @property
     def revision(self) -> int:
@@ -387,14 +393,15 @@ class VectorStore:
 
     def get_pdf_path(self, source: str) -> Path | None:
         """Return the stored local PDF copy for source, if available."""
-        self.reload()
-        safe_id = self._manifest.get(source)
-        if not safe_id:
-            return None
-        pdf_path = self._safe_files_path(safe_id, ".pdf")
-        if pdf_path is None or not pdf_path.exists():
-            return None
-        return pdf_path
+        with self._thread_lock:
+            self.reload()
+            safe_id = self._manifest.get(source)
+            if not safe_id:
+                return None
+            pdf_path = self._safe_files_path(safe_id, ".pdf")
+            if pdf_path is None or not pdf_path.exists():
+                return None
+            return pdf_path
 
     def _ensure_dirs(self) -> None:
         self.files_dir.mkdir(parents=True, exist_ok=True)
@@ -415,12 +422,22 @@ class VectorStore:
             yield conn
             if not readonly:
                 conn.commit()
-        except Exception:
+        except BaseException:
             if not readonly:
                 conn.rollback()
             raise
         finally:
             conn.close()
+
+    def _ensure_documents_columns(self, conn: sqlite3.Connection) -> None:
+        cols = {
+            str(row[1])
+            for row in conn.execute("PRAGMA table_info(documents)").fetchall()
+        }
+        if cols and "is_partial" not in cols:
+            conn.execute(
+                "ALTER TABLE documents ADD COLUMN is_partial INTEGER NOT NULL DEFAULT 0"
+            )
 
     def _init_db(self, conn: sqlite3.Connection) -> None:
         conn.executescript(
@@ -433,7 +450,8 @@ class VectorStore:
                 source TEXT PRIMARY KEY,
                 safe_id TEXT NOT NULL,
                 sha256 TEXT,
-                pages INTEGER NOT NULL DEFAULT 0
+                pages INTEGER NOT NULL DEFAULT 0,
+                is_partial INTEGER NOT NULL DEFAULT 0
             );
             CREATE TABLE IF NOT EXISTS chunks (
                 id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -471,6 +489,7 @@ class VectorStore:
             "INSERT OR IGNORE INTO meta(key, value) VALUES ('schema_version', ?)",
             (_SCHEMA_VERSION,),
         )
+        self._ensure_documents_columns(conn)
 
     def _wal_path(self) -> Path:
         return Path(f"{self.db_path}-wal")
@@ -606,88 +625,112 @@ class VectorStore:
 
     def reload(self, force: bool = False) -> bool:
         """Reload lightweight store metadata and FAISS index if disk state changed."""
-        sig = self._current_state_sig()
-        if not force and sig == self._state_sig:
-            return False
-        self._load()
-        return True
+        with self._thread_lock:
+            sig = self._current_state_sig()
+            if not force and sig == self._state_sig:
+                return False
+            self._load()
+            return True
 
     def _load(self) -> None:
         """Load lightweight document summaries and FAISS IndexIDMap2 without loading chunk text."""
-        self._migrate_legacy_store_if_needed()
+        with self._thread_lock:
+            self._migrate_legacy_store_if_needed()
 
-        self._manifest = {}
-        self._pdf_summaries = []
-        self._chunk_count = 0
-        self._index = None
-        stored_model: str | None = None
+            new_manifest: dict[str, str] = {}
+            new_summaries: list[dict[str, str | int]] = []
+            new_chunk_count = 0
+            new_index: faiss.IndexIDMap2 | None = None
+            stored_model: str | None = None
 
-        if not self.db_path.exists():
-            self._revision += 1
-            self._state_sig = self._current_state_sig()
-            return
+            if not self.db_path.exists() or self.db_path.stat().st_size == 0:
+                self._manifest = new_manifest
+                self._pdf_summaries = new_summaries
+                self._chunk_count = new_chunk_count
+                self._index = new_index
+                self._revision += 1
+                self._state_sig = self._current_state_sig()
+                return
 
-        with self._db_connect(readonly=True) as conn:
-            doc_rows = conn.execute(
-                "SELECT d.source, d.safe_id, d.pages, COUNT(c.id) "
-                "FROM documents d LEFT JOIN chunks c ON c.source = d.source "
-                "GROUP BY d.source ORDER BY d.source"
-            ).fetchall()
-            meta_rows = conn.execute("SELECT key, value FROM meta").fetchall()
-            chunk_count_row = conn.execute("SELECT COUNT(*) FROM chunks").fetchone()
-
-        meta_map = {str(k): str(v) for k, v in meta_rows}
-        stored_model = meta_map.get("embedding_model") or self._read_legacy_embedding_model()
-        self._chunk_count = int(chunk_count_row[0]) if chunk_count_row else 0
-
-        for source, safe_id, pages, chunk_cnt in doc_rows:
-            src_str = str(source)
-            safe_str = str(safe_id)
-            if not SAFE_ID_PATTERN.match(safe_str) or ".." in safe_str:
-                continue
-            self._manifest[src_str] = safe_str
-            if int(chunk_cnt) > 0:
-                self._pdf_summaries.append(
-                    {
-                        "source": src_str,
-                        "chunks": int(chunk_cnt),
-                        "pages": int(pages),
-                    }
+            with self._db_connect(readonly=True) as conn:
+                has_docs_table = (
+                    conn.execute(
+                        "SELECT 1 FROM sqlite_master WHERE type='table' AND name='documents'"
+                    ).fetchone()
+                    is not None
                 )
+                if not has_docs_table:
+                    self._manifest = new_manifest
+                    self._pdf_summaries = new_summaries
+                    self._chunk_count = new_chunk_count
+                    self._index = new_index
+                    self._revision += 1
+                    self._state_sig = self._current_state_sig()
+                    return
+                doc_rows = conn.execute(
+                    "SELECT d.source, d.safe_id, d.pages, COUNT(c.id) "
+                    "FROM documents d LEFT JOIN chunks c ON c.source = d.source "
+                    "GROUP BY d.source ORDER BY d.source"
+                ).fetchall()
+                meta_rows = conn.execute("SELECT key, value FROM meta").fetchall()
+                chunk_count_row = conn.execute("SELECT COUNT(*) FROM chunks").fetchone()
 
-        self._check_embedding_model(stored_model)
+            meta_map = {str(k): str(v) for k, v in meta_rows}
+            stored_model = meta_map.get("embedding_model") or self._read_legacy_embedding_model()
+            new_chunk_count = int(chunk_count_row[0]) if chunk_count_row else 0
 
-        needs_rebuild = False
-        if self._chunk_count > 0:
-            if self.faiss_index_path.exists():
-                try:
-                    raw_bytes = self.faiss_index_path.read_bytes()
-                    if raw_bytes:
-                        loaded = faiss.deserialize_index(
-                            np.frombuffer(raw_bytes, dtype=np.uint8)
-                        )
-                        if isinstance(loaded, faiss.IndexIDMap2):
-                            self._index = loaded
+            for source, safe_id, pages, chunk_cnt in doc_rows:
+                src_str = str(source)
+                safe_str = str(safe_id)
+                if not SAFE_ID_PATTERN.match(safe_str) or ".." in safe_str:
+                    continue
+                new_manifest[src_str] = safe_str
+                if int(chunk_cnt) > 0:
+                    new_summaries.append(
+                        {
+                            "source": src_str,
+                            "chunks": int(chunk_cnt),
+                            "pages": int(pages),
+                        }
+                    )
+
+            self._manifest = new_manifest
+            self._pdf_summaries = new_summaries
+            self._chunk_count = new_chunk_count
+            self._check_embedding_model(stored_model)
+
+            needs_rebuild = False
+            if new_chunk_count > 0:
+                if self.faiss_index_path.exists():
+                    try:
+                        raw_bytes = self.faiss_index_path.read_bytes()
+                        if raw_bytes:
+                            loaded = faiss.deserialize_index(
+                                np.frombuffer(raw_bytes, dtype=np.uint8)
+                            )
+                            if isinstance(loaded, faiss.IndexIDMap2):
+                                new_index = loaded
+                            else:
+                                needs_rebuild = True
                         else:
                             needs_rebuild = True
-                    else:
+                    except (ValueError, RuntimeError, OSError):
+                        new_index = None
                         needs_rebuild = True
-                except (ValueError, RuntimeError, OSError):
-                    self._index = None
+                else:
                     needs_rebuild = True
+
+                if new_index is not None and new_index.ntotal != new_chunk_count:
+                    needs_rebuild = True
+
+            self._index = new_index
+            if needs_rebuild:
+                with self._write_lock():
+                    self._rebuild_index()
             else:
-                needs_rebuild = True
+                self._revision += 1
 
-            if self._index is not None and self._index.ntotal != self._chunk_count:
-                needs_rebuild = True
-
-        if needs_rebuild:
-            with self._write_lock():
-                self._rebuild_index()
-        else:
-            self._revision += 1
-
-        self._state_sig = self._current_state_sig()
+            self._state_sig = self._current_state_sig()
 
     def _remove_pdf_file(self, safe_id: str) -> None:
         pdf_path = self._safe_files_path(safe_id, ".pdf")
@@ -797,13 +840,14 @@ class VectorStore:
 
                     conn.execute("DELETE FROM documents WHERE source = ?", (doc.source,))
                     conn.execute(
-                        "INSERT INTO documents(source, safe_id, sha256, pages) "
-                        "VALUES (?, ?, ?, ?)",
+                        "INSERT INTO documents(source, safe_id, sha256, pages, is_partial) "
+                        "VALUES (?, ?, ?, ?, ?)",
                         (
                             doc.source,
                             doc.safe_id,
                             doc.sha256,
                             len({chunk.page for chunk in doc.chunks}),
+                            1 if doc.is_partial else 0,
                         ),
                     )
                     inserted_ids: list[int] = []
@@ -868,7 +912,7 @@ class VectorStore:
         self._batch_depth += 1
         try:
             yield
-        except Exception:
+        except BaseException:
             if self._batch_depth == 1:
                 self._batch_pending.clear()
                 self._batch_old_ids.clear()
@@ -895,7 +939,7 @@ class VectorStore:
                                 if stale_id not in active_ids:
                                     self._remove_pdf_file(stale_id)
                         self._batch_staged_ids.clear()
-                    except Exception:
+                    except BaseException:
                         active_ids = set(self._manifest.values())
                         for pending_id in self._batch_staged_ids:
                             if pending_id not in active_ids:
@@ -939,6 +983,7 @@ class VectorStore:
         vectors: np.ndarray,
         source_pdf_path: Path | None = None,
         pdf_sha256: str | None = None,
+        is_partial: bool = False,
     ) -> int:
         safe_id = _make_safe_id(source)
         stored_pdf_path = self._safe_files_path(safe_id, ".pdf")
@@ -960,6 +1005,7 @@ class VectorStore:
             chunks=chunks,
             vectors=vectors,
             sha256=pdf_sha256,
+            is_partial=is_partial,
         )
 
         if self._batch_depth > 0:
@@ -985,19 +1031,22 @@ class VectorStore:
         return len(chunks)
 
     def is_pdf_unchanged(self, pdf_path: Path | str) -> bool:
-        """Return True when pdf_path matches the indexed SHA-256 for its filename."""
+        """Return True when pdf_path matches a full (non-partial) indexed SHA-256."""
         path = Path(pdf_path)
         if not path.is_file():
             return False
-        self.reload()
-        if path.name not in self._manifest or not self.db_path.exists():
-            return False
-        digest = _sha256_file(path)
-        with self._db_connect(readonly=True) as conn:
-            row = conn.execute(
-                "SELECT sha256 FROM documents WHERE source = ?", (path.name,)
-            ).fetchone()
-        return row is not None and row[0] == digest
+        with self._thread_lock:
+            self.reload()
+            if path.name not in self._manifest or not self.db_path.exists():
+                return False
+            digest = _sha256_file(path)
+            with self._db_connect(readonly=True) as conn:
+                self._ensure_documents_columns(conn)
+                row = conn.execute(
+                    "SELECT sha256, is_partial FROM documents WHERE source = ?",
+                    (path.name,),
+                ).fetchone()
+            return row is not None and row[0] == digest and int(row[1] or 0) == 0
 
     def add_pdf(
         self,
@@ -1019,20 +1068,22 @@ class VectorStore:
 
         new_sha256 = _sha256_file(path)
         if page_range is None and not force:
-            self.reload()
-            staged = self._batch_pending.get(path.name)
-            if staged is not None and staged.sha256 == new_sha256:
-                self.last_add_skipped = True
-                return 0
-            if path.name in self._manifest and self.db_path.exists():
-                with self._db_connect(readonly=True) as conn:
-                    row = conn.execute(
-                        "SELECT sha256 FROM documents WHERE source = ?",
-                        (path.name,),
-                    ).fetchone()
-                if row is not None and row[0] == new_sha256:
+            with self._thread_lock:
+                self.reload()
+                staged = self._batch_pending.get(path.name)
+                if staged is not None and staged.sha256 == new_sha256 and not staged.is_partial:
                     self.last_add_skipped = True
                     return 0
+                if path.name in self._manifest and self.db_path.exists():
+                    with self._db_connect(readonly=True) as conn:
+                        self._ensure_documents_columns(conn)
+                        row = conn.execute(
+                            "SELECT sha256, is_partial FROM documents WHERE source = ?",
+                            (path.name,),
+                        ).fetchone()
+                    if row is not None and row[0] == new_sha256 and int(row[1] or 0) == 0:
+                        self.last_add_skipped = True
+                        return 0
 
         new_chunks = ingest_pdf(
             path,
@@ -1074,6 +1125,7 @@ class VectorStore:
                     new_vectors,
                     source_pdf_path=path,
                     pdf_sha256=new_sha256,
+                    is_partial=True,
                 )
 
             old_chunks, old_vectors, old_sha256 = existing
@@ -1103,6 +1155,7 @@ class VectorStore:
                 merged_vectors,
                 source_pdf_path=path,
                 pdf_sha256=new_sha256,
+                is_partial=True,
             )
             return len(new_chunks)
 
@@ -1197,8 +1250,9 @@ class VectorStore:
 
     def list_pdfs(self) -> list[dict[str, str | int]]:
         """Return sorted summary entries for all indexed PDFs from in-memory metadata."""
-        self.reload()
-        return [dict(item) for item in self._pdf_summaries]
+        with self._thread_lock:
+            self.reload()
+            return [dict(item) for item in self._pdf_summaries]
 
     def search_bm25(
         self,
@@ -1207,49 +1261,55 @@ class VectorStore:
         sources: list[str] | None = None,
     ) -> list[Chunk]:
         """Rank chunks via SQLite FTS5 BM25 with optional SQL source filtering."""
-        self.reload()
-        if top_k <= 0 or not query.strip() or not self.db_path.exists() or self._chunk_count == 0:
-            return []
-        if sources is not None and len(sources) == 0:
-            return []
-
-        match_query = _build_fts_match_query(query)
-        if not match_query:
-            return []
-
-        if sources is None:
-            sql = (
-                "WITH hits AS ("
-                "SELECT rowid, bm25(chunks_fts) AS score "
-                "FROM chunks_fts "
-                "WHERE chunks_fts MATCH ? "
-                "ORDER BY score, rowid "
-                "LIMIT ?"
-                ") "
-                "SELECT c.chunk_id, c.source, c.page, c.text "
-                "FROM hits "
-                "JOIN chunks c ON c.id = hits.rowid "
-                "ORDER BY hits.score, c.id"
-            )
-            params: list[object] = [match_query, top_k]
-        else:
-            unique_sources = sorted(set(sources))
-            placeholders = ",".join("?" for _ in unique_sources)
-            sql = (
-                "SELECT c.chunk_id, c.source, c.page, c.text "
-                "FROM chunks_fts "
-                "JOIN chunks c ON c.id = chunks_fts.rowid "
-                f"WHERE chunks_fts MATCH ? AND c.source IN ({placeholders}) "
-                "ORDER BY bm25(chunks_fts), c.id LIMIT ?"
-            )
-            params = [match_query, *unique_sources, top_k]
-
-        with self._db_connect(readonly=True) as conn:
-            try:
-                rows = conn.execute(sql, params).fetchall()
-            except sqlite3.OperationalError:
+        with self._thread_lock:
+            self.reload()
+            if (
+                top_k <= 0
+                or not query.strip()
+                or not self.db_path.exists()
+                or self._chunk_count == 0
+            ):
                 return []
-        return [Chunk(str(r[0]), str(r[1]), int(r[2]), str(r[3])) for r in rows]
+            if sources is not None and len(sources) == 0:
+                return []
+
+            match_query = _build_fts_match_query(query)
+            if not match_query:
+                return []
+
+            if sources is None:
+                sql = (
+                    "WITH hits AS ("
+                    "SELECT rowid, bm25(chunks_fts) AS score "
+                    "FROM chunks_fts "
+                    "WHERE chunks_fts MATCH ? "
+                    "ORDER BY score, rowid "
+                    "LIMIT ?"
+                    ") "
+                    "SELECT c.chunk_id, c.source, c.page, c.text "
+                    "FROM hits "
+                    "JOIN chunks c ON c.id = hits.rowid "
+                    "ORDER BY hits.score, c.id"
+                )
+                params: list[object] = [match_query, top_k]
+            else:
+                unique_sources = sorted(set(sources))
+                placeholders = ",".join("?" for _ in unique_sources)
+                sql = (
+                    "SELECT c.chunk_id, c.source, c.page, c.text "
+                    "FROM chunks_fts "
+                    "JOIN chunks c ON c.id = chunks_fts.rowid "
+                    f"WHERE chunks_fts MATCH ? AND c.source IN ({placeholders}) "
+                    "ORDER BY bm25(chunks_fts), c.id LIMIT ?"
+                )
+                params = [match_query, *unique_sources, top_k]
+
+            with self._db_connect(readonly=True) as conn:
+                try:
+                    rows = conn.execute(sql, params).fetchall()
+                except sqlite3.OperationalError:
+                    return []
+            return [Chunk(str(r[0]), str(r[1]), int(r[2]), str(r[3])) for r in rows]
 
     def search(
         self,
@@ -1258,83 +1318,85 @@ class VectorStore:
         sources: list[str] | None = None,
     ) -> list[SearchResult]:
         """Return top-k matching chunks ordered by cosine similarity."""
-        self.reload()
-        if (
-            self._index is None
-            or self._index.ntotal == 0
-            or top_k <= 0
-            or not query.strip()
-            or not self.db_path.exists()
-        ):
-            return []
-
-        if sources is not None:
-            allowed_sources = set(sources)
-            if not allowed_sources:
+        with self._thread_lock:
+            self.reload()
+            if (
+                self._index is None
+                or self._index.ntotal == 0
+                or top_k <= 0
+                or not query.strip()
+                or not self.db_path.exists()
+            ):
                 return []
-            if allowed_sources >= set(self._manifest):
-                allowed_sources = None
-        else:
-            allowed_sources = None
 
-        prev_omp_threads: int | None = None
-        use_single_thread = (
-            self._index.ntotal < 25_000
-            and hasattr(faiss, "omp_get_max_threads")
-            and hasattr(faiss, "omp_set_num_threads")
-        )
-        if use_single_thread:
-            prev_omp_threads = int(faiss.omp_get_max_threads())
-            if prev_omp_threads > 1:
-                faiss.omp_set_num_threads(1)
-            else:
-                prev_omp_threads = None
-        try:
-            if allowed_sources is not None:
-                sorted_sources = sorted(allowed_sources)
-                placeholders = ",".join("?" for _ in sorted_sources)
-                with self._db_connect(readonly=True) as conn:
-                    id_rows = conn.execute(
-                        f"SELECT id FROM chunks WHERE source IN ({placeholders})",
-                        sorted_sources,
-                    ).fetchall()
-                allowed_ids = [int(r[0]) for r in id_rows]
-                if not allowed_ids:
+            if sources is not None:
+                allowed_sources = set(sources)
+                if not allowed_sources:
                     return []
-                query_vec = _normalize_vectors(self.embedder.embed([query]))
-                k = min(top_k, len(allowed_ids))
-                sel = faiss.IDSelectorBatch(np.asarray(allowed_ids, dtype=np.int64))
-                params = faiss.SearchParameters(sel=sel)
-                scores, indices = self._index.search(query_vec, k, params=params)
+                if allowed_sources >= set(self._manifest):
+                    allowed_sources = None
             else:
-                query_vec = _normalize_vectors(self.embedder.embed([query]))
-                k = min(top_k, self._index.ntotal)
-                scores, indices = self._index.search(query_vec, k)
-        finally:
-            if prev_omp_threads is not None:
-                faiss.omp_set_num_threads(prev_omp_threads)
+                allowed_sources = None
 
-        ordered_hits: list[tuple[int, float]] = [
-            (int(idx), float(score))
-            for score, idx in zip(scores[0], indices[0], strict=False)
-            if idx >= 0
-        ][:top_k]
-        if not ordered_hits:
-            return []
+            prev_omp_threads: int | None = None
+            use_single_thread = (
+                self._index.ntotal < 25_000
+                and hasattr(faiss, "omp_get_max_threads")
+                and hasattr(faiss, "omp_set_num_threads")
+            )
+            if use_single_thread:
+                prev_omp_threads = int(faiss.omp_get_max_threads())
+                if prev_omp_threads > 1:
+                    faiss.omp_set_num_threads(1)
+                else:
+                    prev_omp_threads = None
+            try:
+                if allowed_sources is not None:
+                    sorted_sources = sorted(allowed_sources)
+                    placeholders = ",".join("?" for _ in sorted_sources)
+                    with self._db_connect(readonly=True) as conn:
+                        id_rows = conn.execute(
+                            f"SELECT id FROM chunks WHERE source IN ({placeholders})",
+                            sorted_sources,
+                        ).fetchall()
+                    allowed_ids = [int(r[0]) for r in id_rows]
+                    if not allowed_ids:
+                        return []
+                    query_vec = _normalize_vectors(self.embedder.embed([query]))
+                    k = min(top_k, len(allowed_ids))
+                    sel = faiss.IDSelectorBatch(np.asarray(allowed_ids, dtype=np.int64))
+                    params = faiss.SearchParameters(sel=sel)
+                    scores, indices = self._index.search(query_vec, k, params=params)
+                else:
+                    query_vec = _normalize_vectors(self.embedder.embed([query]))
+                    k = min(top_k, self._index.ntotal)
+                    scores, indices = self._index.search(query_vec, k)
+            finally:
+                if prev_omp_threads is not None:
+                    faiss.omp_set_num_threads(prev_omp_threads)
 
-        hit_ids = [hit_id for hit_id, _ in ordered_hits]
-        placeholders = ",".join("?" for _ in hit_ids)
-        with self._db_connect(readonly=True) as conn:
-            chunk_rows = conn.execute(
-                f"SELECT id, chunk_id, source, page, text FROM chunks WHERE id IN ({placeholders})",
-                hit_ids,
-            ).fetchall()
-        chunk_by_id = {
-            int(r[0]): Chunk(str(r[1]), str(r[2]), int(r[3]), str(r[4]))
-            for r in chunk_rows
-        }
-        return [
-            SearchResult(chunk=chunk_by_id[hit_id], score=score)
-            for hit_id, score in ordered_hits
-            if hit_id in chunk_by_id
-        ]
+            ordered_hits: list[tuple[int, float]] = [
+                (int(idx), float(score))
+                for score, idx in zip(scores[0], indices[0], strict=False)
+                if idx >= 0
+            ][:top_k]
+            if not ordered_hits:
+                return []
+
+            hit_ids = [hit_id for hit_id, _ in ordered_hits]
+            placeholders = ",".join("?" for _ in hit_ids)
+            with self._db_connect(readonly=True) as conn:
+                chunk_rows = conn.execute(
+                    f"SELECT id, chunk_id, source, page, text FROM chunks "
+                    f"WHERE id IN ({placeholders})",
+                    hit_ids,
+                ).fetchall()
+            chunk_by_id = {
+                int(r[0]): Chunk(str(r[1]), str(r[2]), int(r[3]), str(r[4]))
+                for r in chunk_rows
+            }
+            return [
+                SearchResult(chunk=chunk_by_id[hit_id], score=score)
+                for hit_id, score in ordered_hits
+                if hit_id in chunk_by_id
+            ]

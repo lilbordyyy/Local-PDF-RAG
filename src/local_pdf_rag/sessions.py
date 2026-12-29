@@ -25,22 +25,36 @@ _WINDOWS_RESERVED_STEMS = frozenset(
 _MD_IMAGE_PATTERN = re.compile(r"!\[([^\]]*)\]\(([^)]*)\)")
 _MD_IMAGE_REFERENCE_PATTERN = re.compile(r"!\[([^\]]*)\]\[[^\]]*\]")
 _MD_LINK_SCHEME_PATTERN = re.compile(
-    r"\[([^\]]+)\]\(\s*[A-Za-z][A-Za-z0-9+.-]*:[^)]+\)", re.IGNORECASE
+    r"\[([^\]]+)\]\(\s*(?:<[^>\r\n]+>|(?:[A-Za-z][A-Za-z0-9+.-]*:|//)[^)]+)\s*\)",
+    re.IGNORECASE,
 )
 _MD_LINK_REFERENCE_PATTERN = re.compile(r"(?m)^[ \t]*\[[^\]]+\]:\s*\S+.*(?:\r?\n|$)")
-_ANGLE_AUTOLINK_PATTERN = re.compile(r"<https?://[^>]+>", re.IGNORECASE)
+_ANGLE_AUTOLINK_PATTERN = re.compile(
+    r"<(?:https?|ftp|file|javascript|data|vbscript|mailto):[^>]+>",
+    re.IGNORECASE,
+)
+_RAW_HTML_BLOCK_PATTERN = re.compile(
+    r"<\s*(script|style)\b[^>]*>.*?<\s*/\s*\1\s*>",
+    re.IGNORECASE | re.DOTALL,
+)
+_RAW_HTML_TAG_PATTERN = re.compile(
+    r"</?\s*(?:img|a|iframe|script|style|svg|object|embed|meta|link|form|base)\b[^>]*>",
+    re.IGNORECASE,
+)
 _DETAILS_TAG_PATTERN = re.compile(r"</?\s*details\b[^>]*>", re.IGNORECASE)
 
 
 def sanitize_markdown_output(text: str) -> str:
-    """Neutralize Markdown images and external links so LLM output stays offline."""
+    """Neutralize Markdown images, external/scheme links, and unsafe HTML tags."""
     cleaned = _MD_IMAGE_PATTERN.sub(lambda m: f"[image: {m.group(1) or 'omitted'}]", text)
     cleaned = _MD_IMAGE_REFERENCE_PATTERN.sub(
         lambda m: f"[image: {m.group(1) or 'omitted'}]", cleaned
     )
     cleaned = _MD_LINK_REFERENCE_PATTERN.sub("", cleaned)
     cleaned = _MD_LINK_SCHEME_PATTERN.sub(lambda m: m.group(1), cleaned)
-    return _ANGLE_AUTOLINK_PATTERN.sub("[link omitted]", cleaned)
+    cleaned = _ANGLE_AUTOLINK_PATTERN.sub("[link omitted]", cleaned)
+    cleaned = _RAW_HTML_BLOCK_PATTERN.sub("", cleaned)
+    return _RAW_HTML_TAG_PATTERN.sub("", cleaned)
 
 
 def validate_safe_id(value: str, label: str = "ID") -> str:
@@ -185,7 +199,7 @@ class SessionStore:
         if raw.get("count") != sig[0] or raw.get("max_mtime_ns") != sig[1]:
             return None
         items = raw.get("sessions")
-        if not isinstance(items, list):
+        if not isinstance(items, list) or len(items) != sig[0]:
             return None
         return [item for item in items if isinstance(item, dict) and "id" in item]
 
@@ -242,22 +256,33 @@ class SessionStore:
         )
         payload["turns"] = payload.get("turns") if isinstance(payload.get("turns"), list) else []
         payload["updated_at"] = now
-        saved_path = _atomic_write_json(self._path(session_id), payload)
+        pre_sig = self._dir_sig()
+        cached: list[dict] | None = None
         if self.index_path.exists():
-            cached = None
             try:
                 raw_idx = json.loads(self.index_path.read_text(encoding="utf-8"))
-                if isinstance(raw_idx, dict) and isinstance(raw_idx.get("sessions"), list):
+                raw_items = raw_idx.get("sessions") if isinstance(raw_idx, dict) else None
+                if (
+                    isinstance(raw_idx, dict)
+                    and isinstance(raw_items, list)
+                    and raw_idx.get("count") == pre_sig[0]
+                    and raw_idx.get("max_mtime_ns") == pre_sig[1]
+                    and len(raw_items) == pre_sig[0]
+                ):
                     cached = [
                         item
-                        for item in raw_idx["sessions"]
+                        for item in raw_items
                         if isinstance(item, dict) and str(item.get("id")) != session_id
                     ]
             except (OSError, json.JSONDecodeError):
                 cached = None
+        saved_path = _atomic_write_json(self._path(session_id), payload)
+        if self.index_path.exists():
             if cached is not None:
                 cached.append(self._summary_from_session(payload, session_id))
                 self._write_index(cached)
+            else:
+                self.index_path.unlink(missing_ok=True)
         return saved_path
 
     def load(self, session_id: str) -> dict:
@@ -342,18 +367,31 @@ class SessionStore:
         path = self._path(session_id)
         if not path.exists():
             return False
-        path.unlink(missing_ok=True)
+        pre_sig = self._dir_sig()
+        remaining: list[dict] | None = None
         if self.index_path.exists():
             try:
                 raw_idx = json.loads(self.index_path.read_text(encoding="utf-8"))
-                if isinstance(raw_idx, dict) and isinstance(raw_idx.get("sessions"), list):
+                raw_items = raw_idx.get("sessions") if isinstance(raw_idx, dict) else None
+                if (
+                    isinstance(raw_idx, dict)
+                    and isinstance(raw_items, list)
+                    and raw_idx.get("count") == pre_sig[0]
+                    and raw_idx.get("max_mtime_ns") == pre_sig[1]
+                    and len(raw_items) == pre_sig[0]
+                ):
                     remaining = [
                         item
-                        for item in raw_idx["sessions"]
+                        for item in raw_items
                         if isinstance(item, dict) and str(item.get("id")) != session_id
                     ]
-                    self._write_index(remaining)
             except (OSError, json.JSONDecodeError):
+                remaining = None
+        path.unlink(missing_ok=True)
+        if self.index_path.exists():
+            if remaining is not None:
+                self._write_index(remaining)
+            else:
                 self.index_path.unlink(missing_ok=True)
         return True
 
@@ -491,6 +529,17 @@ def remove_pdf_from_collections(source: str, data_dir: Path | str = "data") -> d
     return CollectionStore(data_dir).remove_pdf(source)
 
 
+def _plain_sanitize_markdown(text: str) -> str:
+    """Neutralize Markdown links/images while preserving raw angle brackets for html.escape."""
+    cleaned = _MD_IMAGE_PATTERN.sub(lambda m: f"[image: {m.group(1) or 'omitted'}]", text)
+    cleaned = _MD_IMAGE_REFERENCE_PATTERN.sub(
+        lambda m: f"[image: {m.group(1) or 'omitted'}]", cleaned
+    )
+    cleaned = _MD_LINK_REFERENCE_PATTERN.sub("", cleaned)
+    cleaned = _MD_LINK_SCHEME_PATTERN.sub(lambda m: m.group(1), cleaned)
+    return _ANGLE_AUTOLINK_PATTERN.sub("[link omitted]", cleaned)
+
+
 def build_markdown_export(
     session: dict,
     active_sources: list[str] | None = None,
@@ -500,7 +549,7 @@ def build_markdown_export(
     sanitize_fn = sanitize or sanitize_markdown_output
 
     def _plain(value: object) -> str:
-        text = sanitize_fn(str(value)).replace("\r", " ").replace("\n", " ").strip()
+        text = _plain_sanitize_markdown(str(value)).replace("\r", " ").replace("\n", " ").strip()
         return html.escape(text.replace("`", "'"))
 
     title = _plain(session.get("title") or "New chat")

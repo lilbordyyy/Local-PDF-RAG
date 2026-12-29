@@ -121,7 +121,7 @@ class HybridRetriever:
             return []
         candidate_k = max(top_k * 4, 20)
         will_rerank = self.reranker is not None and use_reranker
-        rerank_k = min(max(top_k * 2, 10), 14)
+        rerank_k = max(top_k, min(max(top_k * 2, 10), 14))
         if mode == "semantic":
             candidates = self.store.search(
                 query,

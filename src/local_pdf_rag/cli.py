@@ -392,14 +392,20 @@ def main(argv: Sequence[str] | None = None) -> int:
         with store.batch():
             for pdf_file in pdf_files:
                 try:
-                    if not args.force and store.is_pdf_unchanged(pdf_file):
+                    if page_range is None and not args.force and store.is_pdf_unchanged(pdf_file):
                         skipped += 1
                         print(
                             f"Skipped {pdf_file.name}: unchanged (pass --force to re-index)."
                         )
                         continue
                     if pdf_file.name in existing:
-                        print(f"Note: replacing existing indexed PDF '{pdf_file.name}'")
+                        if page_range is not None:
+                            print(
+                                f"Note: merging pages {page_range[0]}-{page_range[1]} into "
+                                f"existing indexed PDF '{pdf_file.name}'"
+                            )
+                        else:
+                            print(f"Note: replacing existing indexed PDF '{pdf_file.name}'")
                     count = store.add_pdf(
                         pdf_file,
                         chunk_size=args.chunk_size,

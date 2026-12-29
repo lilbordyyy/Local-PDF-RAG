@@ -217,7 +217,7 @@ CPU retrieval smoke benchmark on the 2 bundled study PDFs (`physics_mechanics.pd
 | Retrieval Mode | Recall@1 | Recall@3 | Recall@5 | PyTorch CPU | FastEmbed ONNX CPU |
 | :--- | :--- | :--- | :--- | :--- | :--- |
 | Semantic Only (`BAAI/bge-small-en-v1.5`) | `90.00%` | `95.00%` | `100.00%` | `9.13 ms` | `3.91 ms` |
-| Hybrid (Lucene BM25 + FAISS RRF) | `85.00%` | `95.00%` | `100.00%` | `9.33 ms` | `5.50 ms` |
+| Hybrid (SQLite FTS5 BM25 + FAISS RRF) | `85.00%` | `95.00%` | `100.00%` | `9.33 ms` | `5.50 ms` |
 | Semantic + Cross-Encoder Rerank | `95.00%` | `95.00%` | `95.00%` | `76.53 ms` | `55.66 ms` |
 | Hybrid + Cross-Encoder Rerank | `95.00%` | `95.00%` | `95.00%` | `76.60 ms` | `54.99 ms` |
 

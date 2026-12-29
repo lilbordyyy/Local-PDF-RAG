@@ -7,7 +7,7 @@ Thanks for helping improve Local-PDF-RAG. Keep pull requests focused on one chan
 Requires Python 3.11+ and [uv](https://docs.astral.sh/uv/).
 
 ```bash
-uv sync --frozen
+uv sync --frozen --dev
 ```
 
 ## Before Opening a PR

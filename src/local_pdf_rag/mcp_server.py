@@ -7,6 +7,7 @@ import inspect
 import logging
 import os
 import sys
+import threading
 from dataclasses import dataclass
 from pathlib import Path, PurePosixPath, PureWindowsPath
 from typing import Any, Literal
@@ -116,6 +117,7 @@ class PdfLibraryMcpService:
         self.store = store
         self._reranker = reranker
         self._retriever = HybridRetriever(store, reranker=reranker)
+        self._lock = threading.RLock()
 
     def _get_retriever(self, need_reranker: bool) -> HybridRetriever:
         if need_reranker and self._retriever.reranker is None:
@@ -159,7 +161,7 @@ class PdfLibraryMcpService:
 
     def list_pdfs(self) -> dict[str, Any]:
         """List all indexed PDFs in the library, reloading on external index changes."""
-        with contextlib.redirect_stdout(sys.stderr):
+        with self._lock, contextlib.redirect_stdout(sys.stderr):
             entries = self.store.list_pdfs()
             pdfs = []
             for entry in entries:
@@ -195,7 +197,7 @@ class PdfLibraryMcpService:
             validated_sources = [_validate_source_name(src) for src in sources]
 
         clean_query = query.strip()
-        with contextlib.redirect_stdout(sys.stderr):
+        with self._lock, contextlib.redirect_stdout(sys.stderr):
             retriever = self._get_retriever(need_reranker=bool(rerank))
             results = retriever.retrieve(
                 clean_query,
@@ -204,6 +206,7 @@ class PdfLibraryMcpService:
                 sources=validated_sources,
                 use_reranker=bool(rerank),
             )
+            rerank_error = retriever.last_rerank_error
 
         hits = [
             {
@@ -219,11 +222,11 @@ class PdfLibraryMcpService:
         payload: dict[str, Any] = {
             "query": clean_query,
             "mode": mode,
-            "reranked": bool(rerank and retriever.last_rerank_error is None),
+            "reranked": bool(rerank and rerank_error is None),
             "count": len(hits),
             "results": hits,
         }
-        if rerank and retriever.last_rerank_error:
+        if rerank and rerank_error:
             payload["rerank_warning"] = (
                 "Reranker unavailable; returned hybrid/semantic ranking."
             )
@@ -252,7 +255,7 @@ class PdfLibraryMcpService:
                 f"max_dim must be an integer between {MIN_MAX_DIM} and {MAX_MAX_DIM}"
             )
 
-        with contextlib.redirect_stdout(sys.stderr):
+        with self._lock, contextlib.redirect_stdout(sys.stderr):
             self.store.reload()
             if clean_source not in self.store._manifest:
                 raise ValueError(f"PDF not found in library: {clean_source}")

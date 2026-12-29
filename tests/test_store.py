@@ -766,3 +766,83 @@ def test_fastembed_embedder_does_not_fallback_on_non_cache_error(
         cache_dir=str(cache_dir),
         providers=["CPUExecutionProvider"],
     )
+
+
+def test_partial_page_range_is_not_skipped_until_full_index(tmp_path: Path) -> None:
+    pdf_path = make_pdf(
+        tmp_path / "book.pdf",
+        ["Page one physics.", "Page two forces.", "Page three energy.", "Page four power."],
+    )
+    store = VectorStore(data_dir=tmp_path / "store", embedder=FakeEmbedder())
+
+    assert store.add_pdf(pdf_path, page_range=(1, 2), enable_ocr=False) == 2
+    assert store.is_pdf_unchanged(pdf_path) is False
+
+    assert store.add_pdf(pdf_path, page_range=(3, 4), enable_ocr=False) == 2
+    assert sorted(chunk.page for chunk in store.chunks) == [1, 2, 3, 4]
+    assert store.is_pdf_unchanged(pdf_path) is False
+
+    assert store.add_pdf(pdf_path, enable_ocr=False) == 4
+    assert store.last_add_skipped is False
+    assert store.is_pdf_unchanged(pdf_path) is True
+
+    assert store.add_pdf(pdf_path, enable_ocr=False) == 0
+    assert store.last_add_skipped is True
+
+
+def test_legacy_db_missing_is_partial_column_migrates_cleanly(tmp_path: Path) -> None:
+    import sqlite3
+
+    pdf_path = make_pdf(tmp_path / "legacy.pdf", ["Legacy page content."])
+    data_dir = tmp_path / "store"
+    store = VectorStore(data_dir=data_dir, embedder=FakeEmbedder())
+    store.add_pdf(pdf_path, enable_ocr=False)
+
+    # Recreate documents table without is_partial to simulate a pre-audit DB.
+    conn = sqlite3.connect(str(store.db_path))
+    conn.executescript(
+        """
+        PRAGMA foreign_keys = OFF;
+        CREATE TABLE documents_old (
+            source TEXT PRIMARY KEY,
+            safe_id TEXT NOT NULL,
+            sha256 TEXT,
+            pages INTEGER NOT NULL DEFAULT 0
+        );
+        INSERT INTO documents_old(source, safe_id, sha256, pages)
+            SELECT source, safe_id, sha256, pages FROM documents;
+        DROP TABLE documents;
+        ALTER TABLE documents_old RENAME TO documents;
+        PRAGMA foreign_keys = ON;
+        """
+    )
+    conn.commit()
+    conn.close()
+
+    reloaded = VectorStore(data_dir=data_dir, embedder=FakeEmbedder())
+    assert reloaded.is_pdf_unchanged(pdf_path) is True
+    assert [entry["source"] for entry in reloaded.list_pdfs()] == ["legacy.pdf"]
+
+
+def test_batch_keyboard_interrupt_rolls_back_and_cleans_staged_pdfs(tmp_path: Path) -> None:
+    pdf_path = make_pdf(tmp_path / "interrupt.pdf", ["Content interrupted mid-batch."])
+    data_dir = tmp_path / "store"
+    store = VectorStore(data_dir=data_dir, embedder=FakeEmbedder())
+
+    with pytest.raises(KeyboardInterrupt):
+        with store.batch():
+            store.add_pdf(pdf_path, enable_ocr=False)
+            raise KeyboardInterrupt()
+
+    assert store.list_pdfs() == []
+    assert list((data_dir / "files").glob("*.pdf")) == []
+
+
+def test_zero_byte_library_db_loads_as_empty_store(tmp_path: Path) -> None:
+    data_dir = tmp_path / "store"
+    (data_dir / "index").mkdir(parents=True, exist_ok=True)
+    (data_dir / "index" / "library.db").write_bytes(b"")
+
+    store = VectorStore(data_dir=data_dir, embedder=FakeEmbedder())
+    assert store.list_pdfs() == []
+    assert store.chunks == ()

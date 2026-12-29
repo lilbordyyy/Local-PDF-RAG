@@ -300,6 +300,7 @@ def extract_text_from_result(
             col_boxes.append(box)
 
     span_lines = _group_boxes_into_lines(wide_boxes + spanning)
+    span_lines.sort(key=lambda line: median(b.y_center for b in line))
     sections: list[str] = []
     prev_y = -math.inf
     for span_line in span_lines:

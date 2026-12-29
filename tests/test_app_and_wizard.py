@@ -344,3 +344,41 @@ def test_app_dynamic_ollama_model_picker_and_reasoning_expander(tmp_path: Path) 
         reasoning_box = next(cb for cb in at.sidebar.checkbox if cb.label == "Show reasoning")
         assert reasoning_box.disabled is False
         assert reasoning_box.value is False
+
+
+def test_app_reupload_unchanged_pdf_flashes_info_not_no_text_warning(tmp_path: Path) -> None:
+    from types import SimpleNamespace
+
+    from conftest import FakeEmbedder, make_pdf
+    from streamlit.testing.v1 import AppTest
+
+    from local_pdf_rag.store import VectorStore
+
+    data_dir = tmp_path / "store"
+    profile_path = tmp_path / "hardware_profile.json"
+    profile_path.write_text(json.dumps({"tier": "minimum"}), encoding="utf-8")
+
+    pdf_path = make_pdf(tmp_path / "notes.pdf", ["Force equals mass times acceleration."])
+    seed_store = VectorStore(data_dir=data_dir, embedder=FakeEmbedder())
+    seed_store.add_pdf(pdf_path, enable_ocr=False)
+
+    fake_upload = SimpleNamespace(name="notes.pdf", getvalue=lambda: pdf_path.read_bytes())
+    clicked_add = False
+
+    def _fake_button(label: str, **kw) -> bool:
+        nonlocal clicked_add
+        if label == "Add to library" and not clicked_add:
+            clicked_add = True
+            return True
+        return False
+
+    with (
+        _isolated_apptest_env(data_dir=data_dir, profile_path=profile_path),
+        patch("streamlit.file_uploader", return_value=[fake_upload]),
+        patch("streamlit.button", side_effect=_fake_button),
+    ):
+        at = AppTest.from_file(str(ROOT_DIR / "app.py")).run(timeout=15)
+
+    assert not at.exception
+    assert any("already indexed (unchanged)" in info.value for info in at.info)
+    assert not any("had no readable text" in warn.value for warn in at.warning)

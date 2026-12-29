@@ -330,3 +330,26 @@ def test_cross_encoder_reranker_does_not_fallback_on_non_cache_error(
         cache_dir=str(cache_dir),
         providers=["CPUExecutionProvider"],
     )
+
+
+def test_hybrid_retriever_rerank_respects_top_k_above_14(tmp_path: Path) -> None:
+    from conftest import FakeEmbedder
+
+    from local_pdf_rag.ingest import Chunk
+    from local_pdf_rag.retriever import HybridRetriever
+    from local_pdf_rag.store import VectorStore
+
+    class _ScoreByIndexReranker:
+        def score(self, query: str, texts: list[str]) -> list[float]:
+            return [float(idx) for idx in range(len(texts))]
+
+    store = VectorStore(data_dir=tmp_path / "store", embedder=FakeEmbedder())
+    chunks = [
+        Chunk(f"notes.pdf::p{i + 1}::c0", "notes.pdf", i + 1, f"Physics topic {i} force mass.")
+        for i in range(25)
+    ]
+    store.add_chunks("notes.pdf", chunks)
+
+    retriever = HybridRetriever(store, reranker=_ScoreByIndexReranker())
+    results = retriever.retrieve("force mass", top_k=20, mode="hybrid", use_reranker=True)
+    assert len(results) == 20

@@ -969,7 +969,12 @@ def main() -> None:
 
                         progress_bar.progress(1.0)
                         status_text.write(f"Finished `{file_label}`.")
-                        if count == 0:
+                        if store.last_add_skipped:
+                            _set_flash(
+                                "info",
+                                f"`{pdf_path.name}` is already indexed (unchanged).",
+                            )
+                        elif count == 0:
                             hint = (
                                 "Turn on **Read scanned pages (OCR)** in Settings."
                                 if not enable_ocr

@@ -205,3 +205,29 @@ def test_tall_margin_box_does_not_collapse_normal_lines() -> None:
     ]
     result = extract_text_from_result(sample, page_width=400.0)
     assert len(result.splitlines()) >= 3
+
+
+def test_non_monotonic_span_line_medians_do_not_duplicate_or_drop_boxes() -> None:
+    # Wide span line whose median y_center orders before the lower band without dropping columns.
+    sample = [
+        (_rect_box(50, 20, 950, 40), "TOP HEADER", 0.99),
+        (_rect_box(50, 80, 420, 100), "Left one", 0.99),
+        (_rect_box(560, 80, 920, 100), "Right one", 0.99),
+        (_rect_box(50, 150, 420, 170), "Mid left", 0.99),
+        (_rect_box(40, 190, 950, 210), "MID BANNER", 0.99),
+        (_rect_box(560, 145, 920, 165), "Mid right", 0.99),
+        (_rect_box(50, 260, 420, 280), "Bottom left", 0.99),
+        (_rect_box(560, 260, 920, 280), "Bottom right", 0.99),
+    ]
+    result = extract_text_from_result(sample, page_width=1000.0)
+    for label in (
+        "TOP HEADER",
+        "Left one",
+        "Right one",
+        "Mid left",
+        "Mid right",
+        "MID BANNER",
+        "Bottom left",
+        "Bottom right",
+    ):
+        assert result.count(label) == 1

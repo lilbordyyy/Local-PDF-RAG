@@ -8,7 +8,7 @@
   <circle cx="88" cy="46" r="5.5" fill="#484F58"/>
   <text x="112" y="50" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="12" fill="#8B949E">local-pdf-rag · 100% offline</text>
   <rect x="748" y="34" width="90" height="22" rx="11" fill="#0D1117" stroke="#30363D" stroke-width="1"/>
-  <text x="793" y="49" text-anchor="middle" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="11" fill="#3FB950">v2.0.1</text>
+  <text x="793" y="49" text-anchor="middle" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="11" fill="#3FB950">v2.0.2</text>
   <line x1="20" y1="68" x2="860" y2="68" stroke="#30363D" stroke-width="1"/>
 
   <!-- Pipeline chips -->
@@ -22,7 +22,7 @@
 
   <rect x="256" y="110" width="176" height="58" rx="8" fill="#0D1117" stroke="#30363D" stroke-width="1"/>
   <text x="272" y="135" font-family="ui-sans-serif, system-ui, -apple-system, Segoe UI, sans-serif" font-size="13" font-weight="600" fill="#E6EDF3">Hybrid Search</text>
-  <text x="272" y="154" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="11" fill="#8B949E">BGE + Lucene BM25 · RRF</text>
+  <text x="272" y="154" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="11" fill="#8B949E">BGE + FTS5 BM25 · RRF</text>
 
   <path d="M440 139 L456 139 M451 134 L457 139 L451 144" fill="none" stroke="#58A6FF" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/>
 

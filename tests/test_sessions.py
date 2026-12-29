@@ -169,6 +169,65 @@ def test_markdown_export_sanitizes_links_images_and_details_breakout() -> None:
     assert auto_title("   What is   Newton's second law?  ") == "What is Newton's second law?"
 
 
+def test_sanitize_markdown_and_export_block_html_and_protocol_relative_links() -> None:
+    from local_pdf_rag.sessions import sanitize_markdown_output
+
+    raw = (
+        '<img src="https://evil.example/x"> '
+        "<script>alert(1)</script> "
+        "[x](//evil.example) "
+        "[x](<javascript:alert(1)>) "
+        "<file:///secret>"
+    )
+    cleaned = sanitize_markdown_output(raw)
+    for forbidden in ("<img", "<script", "alert(1)", "//evil.example", "javascript:", "file:///"):
+        assert forbidden not in cleaned
+
+    exported = build_markdown_export(
+        {
+            "title": "Hardening",
+            "turns": [{"question": "Q?", "answer": raw, "citations": [], "sources": []}],
+        }
+    )
+    for forbidden in ("<img", "<script", "//evil.example", "javascript:", "file:///"):
+        assert forbidden not in exported
+
+
+def test_session_index_handles_external_create_and_delete(tmp_path: Path) -> None:
+    import time
+
+    store = SessionStore(tmp_path)
+    first = store.create("First")
+    assert [s["id"] for s in store.list_summaries()] == [first["id"]]
+
+    # External session file written directly to disk (bypassing store.save).
+    ext_id = "external123"
+    ext_path = store.sessions_dir / f"{ext_id}.json"
+    time.sleep(0.02)
+    ext_path.write_text(
+        json.dumps(
+            {
+                "id": ext_id,
+                "title": "External",
+                "created_at": "2026-01-01T00:00:00+00:00",
+                "updated_at": "2026-01-02T00:00:00+00:00",
+                "turns": [],
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    # Saving another session must not hide the external session in list_summaries().
+    second = store.create("Second")
+    ids = {s["id"] for s in store.list_summaries()}
+    assert ids == {first["id"], ext_id, second["id"]}
+
+    # Deleting externally then deleting another session leaves zero phantom entries.
+    ext_path.unlink()
+    store.delete(second["id"])
+    assert {s["id"] for s in store.list_summaries()} == {first["id"]}
+
+
 @contextmanager
 def _isolated_apptest_env(data_dir: Path, profile_path: Path, ollama_running: bool = False):
     import streamlit as st

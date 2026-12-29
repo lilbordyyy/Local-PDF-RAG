@@ -144,6 +144,30 @@ def test_cli_index_accepts_page_range_and_rejects_invalid_range(tmp_path: Path, 
     assert sorted(chunk.page for chunk in store.chunks) == [2, 3]
 
 
+def test_cli_index_merges_multiple_page_ranges_without_force(tmp_path: Path, capsys) -> None:
+    pdf_path = make_pdf(
+        tmp_path / "book.pdf",
+        ["Page one.", "Page two.", "Page three.", "Page four."],
+    )
+    data_dir = str(tmp_path / "store")
+    original_init = VectorStore.__init__
+
+    def fake_init(self, data_dir="data", embedder=None):
+        original_init(self, data_dir=data_dir, embedder=embedder or FakeEmbedder())
+
+    with patch.object(VectorStore, "__init__", fake_init):
+        assert cli.main(["index", str(pdf_path), "--pages", "1-2", "--data-dir", data_dir]) == 0
+        assert "Indexed book.pdf: 2 chunk(s)" in capsys.readouterr().out
+
+        assert cli.main(["index", str(pdf_path), "--pages", "3-4", "--data-dir", data_dir]) == 0
+        out = capsys.readouterr().out
+        assert "merging pages 3-4" in out
+        assert "Skipped" not in out
+
+    store = VectorStore(data_dir=data_dir, embedder=FakeEmbedder())
+    assert sorted(chunk.page for chunk in store.chunks) == [1, 2, 3, 4]
+
+
 @patch("local_pdf_rag.store.FastEmbedEmbedder", FakeEmbedder)
 def test_cli_query_json_output(tmp_path: Path, capsys) -> None:
     pdf_path = make_pdf(tmp_path / "notes.pdf", ["Force equals mass times acceleration."])
