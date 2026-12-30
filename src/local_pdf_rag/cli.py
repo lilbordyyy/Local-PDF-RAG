@@ -538,10 +538,9 @@ def main(argv: Sequence[str] | None = None) -> int:
                 print(f"Error: {exc}", file=sys.stderr)
                 return 1
 
-            from local_pdf_rag.grounding import build_html_evidence_report, ground_answer
-
-            grounded_spans = ground_answer(answer.answer, answer.sources)
             if args.html_out:
+                from local_pdf_rag.grounding import build_html_evidence_report
+
                 out_path = Path(args.html_out)
                 out_path.parent.mkdir(parents=True, exist_ok=True)
                 report_session = {
@@ -568,6 +567,9 @@ def main(argv: Sequence[str] | None = None) -> int:
                 )
 
             if args.json:
+                from local_pdf_rag.grounding import ground_answer
+
+                grounded_spans = ground_answer(answer.answer, answer.sources)
                 payload = {
                     "question": args.question,
                     "answer": answer.answer,

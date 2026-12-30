@@ -13,7 +13,10 @@ from local_pdf_rag.llm import CITATION_PATTERN, extract_citations
 
 SpanStatus = Literal["exact", "fuzzy", "ungrounded"]
 
-_TOKEN_PATTERN = re.compile(r"[A-Za-z0-9]+(?:'[A-Za-z0-9]+)?")
+_TOKEN_PATTERN = re.compile(
+    r"[^\W_]+(?:'[^\W_]+)?|[ΔδσΩαβγθλμπρτφωΣΠ∫√±≈≠≤≥]"
+)
+_PDF_SUFFIX_PATTERN = re.compile(r"\.pdf$", re.IGNORECASE)
 _LEADING_BULLET_PATTERN = re.compile(r"^\s*(?:[-*\u2022]+|\d+[.)])\s+")
 _MAX_SOURCE_TOKENS = 400
 _FUZZY_WINDOW_SLACK = 8
@@ -38,6 +41,7 @@ class GroundedSpan:
     matched_text: str
     status: SpanStatus
     score: float
+    source_index: int = -1
 
 
 def _tokenize_with_spans(text: str) -> list[tuple[str, int, int]]:
@@ -57,29 +61,61 @@ def _clean_claim(claim: str) -> str:
 
 
 def _split_sentences_outside_brackets(line: str) -> list[str]:
-    """Split a line on sentence-ending punctuation outside square brackets."""
+    """Split a line on sentence-ending punctuation outside square brackets.
+
+    Keeps post-period inline citations (e.g. 'Claim. [doc.pdf, p. 1] Next.')
+    attached to the sentence they follow instead of attaching them to the next one.
+    """
     parts: list[str] = []
     start = 0
     bracket_depth = 0
     n = len(line)
-    for i, ch in enumerate(line):
+    i = 0
+    while i < n:
+        ch = line[i]
         if ch == "[":
             bracket_depth += 1
-        elif ch == "]" and bracket_depth > 0:
+            i += 1
+            continue
+        if ch == "]" and bracket_depth > 0:
             bracket_depth -= 1
-        elif bracket_depth == 0 and ch in ".!?" and i + 1 < n and line[i + 1].isspace():
+            i += 1
+            continue
+        if bracket_depth == 0 and ch in ".!?" and i + 1 < n and line[i + 1].isspace():
             next_idx = i + 1
             while next_idx < n and line[next_idx].isspace():
                 next_idx += 1
-            if next_idx < n and (
-                line[next_idx].isupper()
-                or line[next_idx].isdigit()
-                or line[next_idx] in "\"'\u201c\u2018([-"
-            ):
-                chunk = line[start : i + 1].strip()
-                if chunk:
-                    parts.append(chunk)
-                start = next_idx
+            if next_idx < n:
+                if line[next_idx] == "[":
+                    cite_end = next_idx
+                    matched_cite = False
+                    while cite_end < n:
+                        match = CITATION_PATTERN.match(line, cite_end)
+                        if match is None:
+                            break
+                        matched_cite = True
+                        cite_end = match.end()
+                        while cite_end < n and line[cite_end].isspace():
+                            cite_end += 1
+                    if matched_cite:
+                        chunk = line[start:cite_end].strip()
+                        if chunk:
+                            parts.append(chunk)
+                        start = cite_end
+                        i = cite_end
+                        continue
+                if (
+                    line[next_idx].isupper()
+                    or line[next_idx].isdigit()
+                    or line[next_idx] in "\"'\u201c\u2018([-"
+                ):
+                    chunk = line[start : i + 1].strip()
+                    if chunk:
+                        parts.append(chunk)
+                    start = next_idx
+                    i = next_idx
+                    continue
+        i += 1
     tail = line[start:].strip()
     if tail:
         parts.append(tail)
@@ -240,13 +276,18 @@ def ground_answer(
     min_score: float = 0.55,
 ) -> list[GroundedSpan]:
     """Map every cited claim in answer to its best matching span in retrieved sources."""
-    by_key: dict[tuple[str, int], list[tuple[str, int, str]]] = {}
-    for raw_source in sources:
+    by_exact_key: dict[tuple[str, int], list[tuple[int, str, int, str]]] = {}
+    by_stem_key: dict[tuple[str, int], list[tuple[int, str, int, str]]] = {}
+    for src_idx, raw_source in enumerate(sources):
         normalized = _normalize_source_entry(raw_source)
         if normalized is None:
             continue
         source_name, page, text = normalized
-        by_key.setdefault((source_name.lower(), page), []).append((source_name, page, text))
+        entry = (src_idx, source_name, page, text)
+        by_exact_key.setdefault((source_name.lower(), page), []).append(entry)
+        stem = _PDF_SUFFIX_PATTERN.sub("", source_name).strip()
+        if stem and stem.lower() != source_name.lower():
+            by_stem_key.setdefault((stem.lower(), page), []).append(entry)
 
     spans: list[GroundedSpan] = []
     seen_pairs: set[tuple[str, str, int]] = set()
@@ -265,12 +306,14 @@ def ground_answer(
             if parsed is None:
                 continue
             cit_source, cit_page = parsed
-            pair_key = (cleaned_claim.lower(), cit_source.lower(), cit_page)
+            cit_key = (cit_source.lower(), cit_page)
+            matching_chunks = by_exact_key.get(cit_key) or by_stem_key.get(cit_key) or []
+            canonical_source = matching_chunks[0][1] if matching_chunks else cit_source
+            pair_key = (cleaned_claim.lower(), canonical_source.lower(), cit_page)
             if pair_key in seen_pairs:
                 continue
             seen_pairs.add(pair_key)
 
-            matching_chunks = by_key.get((cit_source.lower(), cit_page), [])
             if not matching_chunks:
                 spans.append(
                     GroundedSpan(
@@ -282,12 +325,13 @@ def ground_answer(
                         matched_text="",
                         status="ungrounded",
                         score=0.0,
+                        source_index=-1,
                     )
                 )
                 continue
 
             best: GroundedSpan | None = None
-            for src_name, page, text in matching_chunks:
+            for src_idx, src_name, page, text in matching_chunks:
                 start, end, matched_text, status, score = align_claim_to_text(
                     cleaned_claim,
                     text,
@@ -302,6 +346,7 @@ def ground_answer(
                     matched_text=matched_text,
                     status=status,
                     score=score,
+                    source_index=src_idx if status != "ungrounded" else -1,
                 )
                 if best is None or (
                     status_rank[candidate.status],
@@ -317,11 +362,11 @@ def ground_answer(
     return spans
 
 
-def _render_highlighted_text(
+def _select_non_overlapping_highlights(
     raw_text: str,
     highlights: Sequence[tuple[int, int, str, SpanStatus, str]],
-) -> str:
-    """Escape raw_text and wrap non-overlapping highlight intervals in <mark> tags."""
+) -> tuple[list[tuple[int, int, str, SpanStatus, str]], dict[str, str]]:
+    """Select non-overlapping highlight spans and map overlapping IDs to rendered marks."""
     valid = [
         (start, end, span_id, status, claim)
         for start, end, span_id, status, claim in highlights
@@ -330,14 +375,33 @@ def _render_highlighted_text(
     valid.sort(key=lambda item: (item[0], -(item[1] - item[0])))
 
     non_overlapping: list[tuple[int, int, str, SpanStatus, str]] = []
+    jump_map: dict[str, str] = {}
     cursor = 0
     for item in valid:
-        start, end = item[0], item[1]
+        start, end, span_id = item[0], item[1], item[2]
         if start < cursor:
+            jump_map[span_id] = non_overlapping[-1][2]
             continue
         non_overlapping.append(item)
+        jump_map[span_id] = span_id
         cursor = end
+    return non_overlapping, jump_map
 
+
+def _render_highlighted_text(
+    raw_text: str,
+    highlights: Sequence[tuple[int, int, str, SpanStatus, str]],
+) -> str:
+    """Escape raw_text and wrap non-overlapping highlight intervals in <mark> tags."""
+    non_overlapping, _ = _select_non_overlapping_highlights(raw_text, highlights)
+    return _format_selected_highlights(raw_text, non_overlapping)
+
+
+def _format_selected_highlights(
+    raw_text: str,
+    non_overlapping: Sequence[tuple[int, int, str, SpanStatus, str]],
+) -> str:
+    """Escape raw_text and wrap pre-selected non-overlapping spans in <mark> tags."""
     parts: list[str] = []
     pos = 0
     for start, end, span_id, status, claim in non_overlapping:
@@ -552,23 +616,57 @@ def build_html_evidence_report(
         fuzzy_count = sum(1 for sp in grounded if sp.status == "fuzzy")
         ungrounded_count = sum(1 for sp in grounded if sp.status == "ungrounded")
 
-        # Assign highlight IDs and attach spans back to matching source cards.
-        source_highlights: dict[tuple[str, int], list[tuple[int, int, str, SpanStatus, str]]] = {}
-        claim_pills: list[str] = []
+        # Assign highlight IDs strictly to each matched source card index.
+        source_highlights: dict[int, list[tuple[int, int, str, SpanStatus, str]]] = {}
+        span_ids: list[str | None] = []
 
         for sp in grounded:
+            if (
+                sp.status in {"exact", "fuzzy"}
+                and sp.source_index >= 0
+                and sp.start >= 0
+                and sp.end > sp.start
+            ):
+                span_seq += 1
+                span_id = f"span-{span_seq}"
+                source_highlights.setdefault(sp.source_index, []).append(
+                    (sp.start, sp.end, span_id, sp.status, sp.claim)
+                )
+                span_ids.append(span_id)
+            else:
+                span_ids.append(None)
+
+        source_cards: list[str] = []
+        jump_targets: dict[str, str] = {}
+        for src_idx, src_item in enumerate(raw_sources):
+            normalized = _normalize_source_entry(src_item)
+            if normalized is None:
+                continue
+            src_name, page, text = normalized
+            safe_src = html.escape(src_name, quote=True)
+            selected, card_jump_map = _select_non_overlapping_highlights(
+                text,
+                source_highlights.get(src_idx, []),
+            )
+            jump_targets.update(card_jump_map)
+            rendered_text = _format_selected_highlights(text, selected)
+            source_cards.append(
+                f'<div class="source-card">'
+                f'<div class="source-title">{safe_src}, p. {page}</div>'
+                f'<div class="source-text">{rendered_text}</div>'
+                f'</div>'
+            )
+
+        claim_pills: list[str] = []
+        for sp, span_id in zip(grounded, span_ids, strict=False):
             short_claim = sp.claim if len(sp.claim) <= 90 else sp.claim[:87] + "..."
             safe_claim = html.escape(short_claim, quote=True)
             safe_ref = html.escape(f"[{sp.source}, p. {sp.page}]", quote=True)
-            if sp.status in {"exact", "fuzzy"} and sp.start >= 0 and sp.end > sp.start:
-                span_seq += 1
-                span_id = f"span-{span_seq}"
-                source_highlights.setdefault((sp.source.lower(), sp.page), []).append(
-                    (sp.start, sp.end, span_id, sp.status, sp.claim)
-                )
+            target_id = jump_targets.get(span_id) if span_id is not None else None
+            if target_id is not None:
                 claim_pills.append(
                     f'<button type="button" class="claim-pill {sp.status}" '
-                    f'data-jump-id="{span_id}">'
+                    f'data-jump-id="{target_id}">'
                     f'<strong>{sp.status.upper()} ({sp.score:.2f})</strong> '
                     f'{safe_claim} <span class="meta">{safe_ref}</span></button>'
                 )
@@ -578,22 +676,6 @@ def build_html_evidence_report(
                     f'<strong>UNGROUNDED</strong> {safe_claim} '
                     f'<span class="meta">{safe_ref}</span></span>'
                 )
-
-        source_cards: list[str] = []
-        for src_item in raw_sources:
-            normalized = _normalize_source_entry(src_item)
-            if normalized is None:
-                continue
-            src_name, page, text = normalized
-            safe_src = html.escape(src_name, quote=True)
-            highlights = source_highlights.get((src_name.lower(), page), [])
-            rendered_text = _render_highlighted_text(text, highlights)
-            source_cards.append(
-                f'<div class="source-card">'
-                f'<div class="source-title">{safe_src}, p. {page}</div>'
-                f'<div class="source-text">{rendered_text}</div>'
-                f'</div>'
-            )
 
         badges_html = (
             f'<div class="badges">'

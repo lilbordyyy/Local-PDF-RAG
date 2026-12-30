@@ -205,3 +205,186 @@ def test_cli_ask_json_and_html_out(tmp_path: Path, capsys) -> None:
     html_text = html_out.read_text(encoding="utf-8")
     assert "<!DOCTYPE html>" in html_text
     assert 'class="hl-exact"' in html_text
+
+
+def test_build_html_report_multi_chunk_same_page_highlights_only_matched_chunk() -> None:
+    import re
+
+    chunk_zero = (
+        "Introduction to classical thermodynamics and ideal gas assumptions in closed containers "
+        "with constant volume and temperature."
+    )
+    chunk_one = (
+        "Before the derivation, recall that linear momentum equals mass times velocity in "
+        "isolated mechanical systems without external impulses."
+    )
+    session = {
+        "title": "Same Page Multi Chunk",
+        "active_sources": ["Physics.pdf"],
+        "turns": [
+            {
+                "question": "What is linear momentum?",
+                "answer": "Linear momentum equals mass times velocity [Physics.pdf, p. 2].",
+                "sources": [
+                    {"source": "Physics.pdf", "page": 2, "text": chunk_zero},
+                    {"source": "Physics.pdf", "page": 2, "text": chunk_one},
+                ],
+            }
+        ],
+    }
+
+    report = build_html_evidence_report(session)
+    marks = re.findall(r'<mark[^>]*id="([^"]+)"[^>]*>(.*?)</mark>', report, flags=re.DOTALL)
+    assert len(marks) == 1
+    span_id, highlighted_text = marks[0]
+    assert highlighted_text.lower() == "linear momentum equals mass times velocity"
+    # Verify chunk_zero was not sliced with chunk_one's offsets.
+    assert chunk_zero in report
+    assert f'data-jump-id="{span_id}"' in report
+
+
+def test_ground_answer_matches_stem_only_pdf_citations() -> None:
+    sources = [
+        {
+            "source": "Physics_Ch4.pdf",
+            "page": 2,
+            "text": "Ohms law states voltage equals current times resistance.",
+        }
+    ]
+    answer = "Voltage equals current times resistance [Physics_Ch4, p. 2]."
+
+    spans = ground_answer(answer, sources)
+    assert len(spans) == 1
+    assert spans[0].status == "exact"
+    assert spans[0].source == "Physics_Ch4.pdf"
+    assert spans[0].page == 2
+
+    report = build_html_evidence_report(
+        {
+            "title": "Stem Citation",
+            "turns": [{"question": "Q?", "answer": answer, "sources": sources}],
+        }
+    )
+    assert "Exact: 1" in report
+    assert "Ungrounded: 0" in report
+    assert 'class="hl-exact"' in report
+
+
+def test_build_html_report_overlapping_claims_resolve_to_live_mark_targets() -> None:
+    import re
+
+    source_text = (
+        "Newton second law states that net force equals mass times acceleration "
+        "in the direction of the applied force."
+    )
+    session = {
+        "title": "Overlapping Claims",
+        "turns": [
+            {
+                "question": "Explain Newton second law",
+                "answer": (
+                    "Newton second law states that net force equals mass times acceleration "
+                    "[Mechanics.pdf, p. 1].\n"
+                    "- Net force equals mass times acceleration [Mechanics.pdf, p. 1]."
+                ),
+                "sources": [{"source": "Mechanics.pdf", "page": 1, "text": source_text}],
+            }
+        ],
+    }
+
+    report = build_html_evidence_report(session)
+    jump_ids = re.findall(r'data-jump-id="([^"]+)"', report)
+    mark_ids = set(re.findall(r'data-span-id="([^"]+)"', report))
+    assert len(jump_ids) == 2
+    assert mark_ids
+    assert all(jid in mark_ids for jid in jump_ids)
+
+
+def test_ground_answer_keeps_post_period_citations_attached_to_preceding_sentence() -> None:
+    sources = [
+        {
+            "source": "Physics.pdf",
+            "page": 1,
+            "text": "Force equals mass times acceleration in inertial frames.",
+        },
+        {
+            "source": "Physics.pdf",
+            "page": 2,
+            "text": "Total mechanical energy is conserved in isolated systems.",
+        },
+    ]
+    answer = (
+        "Force equals mass times acceleration. [Physics.pdf, p. 1] "
+        "Total mechanical energy is conserved. [Physics.pdf, p. 2]"
+    )
+
+    spans = ground_answer(answer, sources)
+    by_page = {sp.page: sp for sp in spans}
+    assert set(by_page) == {1, 2}
+    assert by_page[1].status == "exact"
+    assert "acceleration" in by_page[1].matched_text.lower()
+    assert by_page[2].status == "exact"
+    assert "conserved" in by_page[2].matched_text.lower()
+
+
+def test_align_claim_handles_unicode_and_math_symbols() -> None:
+    source_text = "Ampère's circuital law relates magnetic field to current with Δx ≤ σ."
+    claim = "Ampère's circuital law relates magnetic field to current with Δx ≤ σ."
+    start, end, matched, status, score = align_claim_to_text(claim, source_text)
+    assert status == "exact"
+    assert score == 1.0
+    assert source_text[start:end] == matched
+    assert "Ampère" in matched and "σ" in matched
+
+
+@patch("local_pdf_rag.store.FastEmbedEmbedder", FakeEmbedder)
+def test_cli_ask_skips_grounding_when_not_json_or_html(tmp_path: Path, capsys) -> None:
+    pdf_path = make_pdf(
+        tmp_path / "Physics_Ch4.pdf",
+        ["Ohms law states voltage equals current times resistance (V = IR)."],
+    )
+    data_dir = str(tmp_path / "store")
+    assert cli.main(["index", "--no-ocr", str(pdf_path), "--data-dir", data_dir]) == 0
+    capsys.readouterr()
+
+    def fake_answer(self, *, question, results, model, num_ctx, on_token=None, think=None, **kw):
+        text = "Voltage equals current times resistance [Physics_Ch4.pdf, p. 1]."
+        if on_token is not None:
+            on_token(text)
+        return AnswerResult(
+            answer=text,
+            found=True,
+            model=model,
+            citations=["Physics_Ch4.pdf, p. 1"],
+            unverified_citations=(),
+            used_vision=False,
+            reasoning="",
+            sources=results,
+        )
+
+    with (
+        patch.object(
+            cli.OllamaClient,
+            "check_status",
+            return_value=SimpleNamespace(running=True, models=["qwen2.5:3b"], error=None),
+        ),
+        patch.object(
+            cli.OllamaClient,
+            "get_model_info",
+            return_value=ModelInfo(
+                model="qwen2.5:3b",
+                vision=False,
+                thinking=False,
+                context_length=32768,
+            ),
+        ),
+        patch.object(cli.OllamaClient, "answer", fake_answer),
+        patch(
+            "local_pdf_rag.grounding.ground_answer",
+            side_effect=AssertionError("ground_answer should not run without --json"),
+        ),
+    ):
+        rc = cli.main(
+            ["ask", "What is Ohms law?", "--model", "qwen2.5:3b", "--data-dir", data_dir]
+        )
+        assert rc == 0
