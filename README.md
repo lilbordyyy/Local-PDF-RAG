@@ -23,7 +23,7 @@
 - **Exact Page Citations:** Every answer links back to `[filename, p. X]` using hybrid `BAAI/bge-small-en-v1.5` (`FAISS IndexIDMap2`), SQLite WAL/FTS5 BM25, and an ONNX cross-encoder reranker.
 - **Tables, OCR & Vision:** Reads Markdown tables with `pymupdf4llm`, handles scanned pages via table-aware `RapidOCR`, and inspects diagrams/graphs with Ollama Vision on `4 GB+` presets (or any locally installed Vision model picked in Settings).
 - **Dynamic Ollama Models & CLI Q&A:** Pick any locally pulled Ollama model with automatic `/api/show` Vision/reasoning detection, and run grounded `ask` or interactive `chat` sessions right from the terminal.
-- **Persistent Study Workspace:** Saves multi-session chat history locally, groups PDFs into named collections for one-click retrieval filtering, and exports cited Q&A sessions to Markdown (`.md`).
+- **Persistent Study Workspace:** Saves multi-session chat history locally, groups PDFs into named collections for one-click retrieval filtering, and exports cited Q&A sessions to Markdown (`.md`) or interactive offline HTML evidence reports (`.html`) with highlighted quote spans.
 - **Cross-Platform UI, CLI & MCP:** Runs on Windows, Linux, and macOS with a Streamlit chat UI, terminal CLI, and optional local MCP server.
 
 ## Quick Start
@@ -137,6 +137,7 @@ Ask a grounded question with live streaming and verified citations, or start an 
 ```powershell
 uv run local-pdf-rag ask "What is linear momentum?" --top-k 5 --rerank
 uv run local-pdf-rag ask "Summarize the table" --vision always --json
+uv run local-pdf-rag ask "What is linear momentum?" --html-out report.html
 uv run local-pdf-rag chat --model gemma3:4b
 ```
 
