@@ -116,7 +116,8 @@ def _normalize_vectors(vectors: np.ndarray) -> np.ndarray:
 
 def _make_safe_id(source: str) -> str:
     """Build a unique, filesystem-safe, length-capped ID for a PDF generation."""
-    stem = re.sub(r"[^A-Za-z0-9._-]+", "_", source).strip("._-") or "document"
+    stem = re.sub(r"[^A-Za-z0-9._-]+", "_", source)
+    stem = re.sub(r"\.{2,}", "_", stem).strip("._-") or "document"
     stem = stem[:70].rstrip("._-") or "document"
     digest = hashlib.sha256(source.encode("utf-8")).hexdigest()[:8]
     nonce = uuid.uuid4().hex[:8]
@@ -673,11 +674,12 @@ class VectorStore:
                     "GROUP BY d.source ORDER BY d.source"
                 ).fetchall()
                 meta_rows = conn.execute("SELECT key, value FROM meta").fetchall()
-                chunk_count_row = conn.execute("SELECT COUNT(*) FROM chunks").fetchone()
+                chunk_id_rows = conn.execute("SELECT id FROM chunks ORDER BY id").fetchall()
 
             meta_map = {str(k): str(v) for k, v in meta_rows}
             stored_model = meta_map.get("embedding_model") or self._read_legacy_embedding_model()
-            new_chunk_count = int(chunk_count_row[0]) if chunk_count_row else 0
+            db_ids = np.asarray([int(r[0]) for r in chunk_id_rows], dtype=np.int64)
+            new_chunk_count = int(db_ids.size)
 
             for source, safe_id, pages, chunk_cnt in doc_rows:
                 src_str = str(source)
@@ -720,8 +722,13 @@ class VectorStore:
                 else:
                     needs_rebuild = True
 
-                if new_index is not None and new_index.ntotal != new_chunk_count:
-                    needs_rebuild = True
+                if new_index is not None:
+                    if new_index.ntotal != new_chunk_count:
+                        needs_rebuild = True
+                    else:
+                        faiss_ids = np.sort(faiss.vector_to_array(new_index.id_map))
+                        if not np.array_equal(faiss_ids, db_ids):
+                            needs_rebuild = True
 
             self._index = new_index
             if needs_rebuild:
@@ -870,20 +877,37 @@ class VectorStore:
                     new_vectors_blocks.append(np.ascontiguousarray(doc.vectors, dtype=np.float32))
                     new_id_blocks.append(np.asarray(inserted_ids, dtype=np.int64))
 
-                dim = new_vectors_blocks[0].shape[1]
-                if self._index is None or self._index.d != dim:
-                    self._index = faiss.IndexIDMap2(faiss.IndexFlatIP(dim))
-                elif ids_to_remove:
-                    self._index.remove_ids(np.asarray(ids_to_remove, dtype=np.int64))
-
                 combined_vecs = np.ascontiguousarray(
                     np.vstack(new_vectors_blocks), dtype=np.float32
                 )
                 combined_ids = np.concatenate(new_id_blocks)
-                self._index.add_with_ids(combined_vecs, combined_ids)
+                dim = combined_vecs.shape[1]
+                total_rows = int(conn.execute("SELECT COUNT(*) FROM chunks").fetchone()[0])
+
+                if self._index is None or self._index.d != dim:
+                    if total_rows > len(combined_ids):
+                        all_rows = conn.execute(
+                            "SELECT id, embedding FROM chunks ORDER BY id"
+                        ).fetchall()
+                        all_ids = np.asarray([int(r[0]) for r in all_rows], dtype=np.int64)
+                        all_vecs = np.ascontiguousarray(
+                            np.vstack(
+                                [np.frombuffer(r[1], dtype=np.float32) for r in all_rows]
+                            ),
+                            dtype=np.float32,
+                        )
+                        self._index = faiss.IndexIDMap2(faiss.IndexFlatIP(all_vecs.shape[1]))
+                        self._index.add_with_ids(all_vecs, all_ids)
+                    else:
+                        self._index = faiss.IndexIDMap2(faiss.IndexFlatIP(dim))
+                        self._index.add_with_ids(combined_vecs, combined_ids)
+                else:
+                    if ids_to_remove:
+                        self._index.remove_ids(np.asarray(ids_to_remove, dtype=np.int64))
+                    self._index.add_with_ids(combined_vecs, combined_ids)
                 self._persist_index(self._index)
                 self._refresh_summaries_from_conn(conn)
-        except Exception:
+        except BaseException:
             if old_index_bytes is not None:
                 _atomic_write_bytes(self.faiss_index_path, old_index_bytes)
                 try:
@@ -1019,7 +1043,7 @@ class VectorStore:
 
         try:
             retired = self._apply_documents([staged])
-        except Exception:
+        except BaseException:
             if safe_id not in set(self._manifest.values()):
                 self._remove_pdf_file(safe_id)
             raise
@@ -1223,7 +1247,7 @@ class VectorStore:
                     else:
                         self._persist_index(self._index)
                     self._refresh_summaries_from_conn(conn)
-            except Exception:
+            except BaseException:
                 if old_index_bytes is not None:
                     _atomic_write_bytes(self.faiss_index_path, old_index_bytes)
                     try:
@@ -1232,6 +1256,8 @@ class VectorStore:
                         )
                     except (ValueError, RuntimeError):
                         self._index = old_index
+                else:
+                    self._index = old_index
                 self._manifest = old_manifest
                 self._pdf_summaries = old_summaries
                 self._chunk_count = old_chunk_count

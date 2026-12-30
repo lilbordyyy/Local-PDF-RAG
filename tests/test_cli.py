@@ -130,13 +130,13 @@ def test_cli_index_accepts_page_range_and_rejects_invalid_range(tmp_path: Path, 
 
     with patch.object(VectorStore, "__init__", fake_init):
         assert cli.main(
-            ["index", str(pdf_path), "--pages", "2-3", "--data-dir", data_dir]
+            ["index", str(pdf_path), "--pages", "2-3", "--no-ocr", "--data-dir", data_dir]
         ) == 0
         output = capsys.readouterr().out
         assert "Indexed pages.pdf: 2 chunk(s)" in output
 
         assert cli.main(
-            ["index", str(pdf_path), "--pages", "bad", "--data-dir", data_dir]
+            ["index", str(pdf_path), "--pages", "bad", "--no-ocr", "--data-dir", data_dir]
         ) == 1
         assert "Error: Invalid page range" in capsys.readouterr().out
 
@@ -156,10 +156,20 @@ def test_cli_index_merges_multiple_page_ranges_without_force(tmp_path: Path, cap
         original_init(self, data_dir=data_dir, embedder=embedder or FakeEmbedder())
 
     with patch.object(VectorStore, "__init__", fake_init):
-        assert cli.main(["index", str(pdf_path), "--pages", "1-2", "--data-dir", data_dir]) == 0
+        assert (
+            cli.main(
+                ["index", str(pdf_path), "--pages", "1-2", "--no-ocr", "--data-dir", data_dir]
+            )
+            == 0
+        )
         assert "Indexed book.pdf: 2 chunk(s)" in capsys.readouterr().out
 
-        assert cli.main(["index", str(pdf_path), "--pages", "3-4", "--data-dir", data_dir]) == 0
+        assert (
+            cli.main(
+                ["index", str(pdf_path), "--pages", "3-4", "--no-ocr", "--data-dir", data_dir]
+            )
+            == 0
+        )
         out = capsys.readouterr().out
         assert "merging pages 3-4" in out
         assert "Skipped" not in out

@@ -145,7 +145,7 @@ def test_reranker_reorders_candidates_and_can_be_disabled(tmp_path: Path) -> Non
 def test_bm25_handles_stopword_only_corpus_without_zero_division(tmp_path: Path) -> None:
     pdf = make_pdf(tmp_path / "stopwords.pdf", ["the and of to is"])
     store = VectorStore(data_dir=tmp_path / "store", embedder=FakeEmbedder())
-    store.add_pdf(pdf)
+    store.add_pdf(pdf, enable_ocr=False)
     retriever = HybridRetriever(store)
     assert retriever._bm25_rank("the", allowed_sources=None, limit=2) == []
 
@@ -160,7 +160,7 @@ def test_reranker_failure_falls_back_gracefully(tmp_path: Path) -> None:
         ["Alpha page text.", "Beta page text."],
     )
     store = VectorStore(data_dir=tmp_path / "store", embedder=FakeEmbedder())
-    store.add_pdf(pdf)
+    store.add_pdf(pdf, enable_ocr=False)
     retriever = HybridRetriever(store, reranker=FailingReranker())
 
     results = retriever.retrieve("Alpha", top_k=2, mode="hybrid", use_reranker=True)

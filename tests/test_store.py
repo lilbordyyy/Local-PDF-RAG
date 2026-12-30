@@ -359,13 +359,13 @@ def test_embedding_model_mismatch_and_corrupt_index_rebuild(tmp_path: Path) -> N
 def test_page_range_merge_rejects_different_pdf_hash(tmp_path: Path) -> None:
     pdf_a = make_pdf(tmp_path / "notes.pdf", ["First document page one."])
     store = VectorStore(data_dir=tmp_path / "store", embedder=FakeEmbedder())
-    assert store.add_pdf(pdf_a, page_range=(1, 1)) == 1
+    assert store.add_pdf(pdf_a, page_range=(1, 1), enable_ocr=False) == 1
 
     other_dir = tmp_path / "other"
     other_dir.mkdir()
     pdf_b = make_pdf(other_dir / "notes.pdf", ["Different file page one.", "Page two."])
     with pytest.raises(ValueError, match="differs from the existing indexed copy"):
-        store.add_pdf(pdf_b, page_range=(2, 2))
+        store.add_pdf(pdf_b, page_range=(2, 2), enable_ocr=False)
 
 
 def test_chunk_sort_key_orders_numeric_chunk_indices() -> None:
@@ -410,7 +410,7 @@ def test_list_pdfs_uses_in_memory_summaries(tmp_path: Path) -> None:
 
     pdf_path = make_pdf(tmp_path / "notes.pdf", ["Page one.", "Page two."])
     store = VectorStore(data_dir=tmp_path / "store", embedder=FakeEmbedder())
-    store.add_pdf(pdf_path)
+    store.add_pdf(pdf_path, enable_ocr=False)
 
     with patch.object(Path, "read_text", side_effect=AssertionError("Unexpected disk read")):
         assert store.list_pdfs() == [{"source": "notes.pdf", "chunks": 2, "pages": 2}]
@@ -425,9 +425,9 @@ def test_search_all_sources_uses_unfiltered_faiss_fast_path(tmp_path: Path) -> N
 
     store = VectorStore(data_dir=tmp_path / "store", embedder=FakeEmbedder())
     with store.batch():
-        store.add_pdf(pdf_a)
-        store.add_pdf(pdf_b)
-        store.add_pdf(pdf_c)
+        store.add_pdf(pdf_a, enable_ocr=False)
+        store.add_pdf(pdf_b, enable_ocr=False)
+        store.add_pdf(pdf_c, enable_ocr=False)
 
     assert store._index is not None
     with patch.object(store._index, "search", wraps=store._index.search) as mock_search:
@@ -520,9 +520,9 @@ def test_filtered_search_uses_id_selector_with_bounded_k(tmp_path: Path) -> None
 
     store = VectorStore(data_dir=tmp_path / "store", embedder=FakeEmbedder())
     with store.batch():
-        store.add_pdf(pdf_a)
-        store.add_pdf(pdf_b)
-        store.add_pdf(pdf_c)
+        store.add_pdf(pdf_a, enable_ocr=False)
+        store.add_pdf(pdf_b, enable_ocr=False)
+        store.add_pdf(pdf_c, enable_ocr=False)
 
     assert store._index is not None
     with patch.object(store._index, "search", wraps=store._index.search) as mock_search:
@@ -540,7 +540,7 @@ def test_filtered_search_unknown_source_skips_embedding(tmp_path: Path) -> None:
     pdf_a = make_pdf(tmp_path / "a.pdf", ["Alpha page one."])
     embedder = FakeEmbedder()
     store = VectorStore(data_dir=tmp_path / "store", embedder=embedder)
-    store.add_pdf(pdf_a)
+    store.add_pdf(pdf_a, enable_ocr=False)
 
     with patch.object(embedder, "embed", wraps=embedder.embed) as mock_embed:
         results = store.search("energy", top_k=5, sources=["unknown.pdf"])
@@ -608,7 +608,7 @@ def test_append_persist_failure_recovers_index_and_raises_cleanly(tmp_path: Path
     reloaded = VectorStore(data_dir=data_dir, embedder=FakeEmbedder())
     assert [entry["source"] for entry in reloaded.list_pdfs()] == ["first.pdf"]
     assert reloaded.search("momentum", top_k=1)[0].chunk.source == "first.pdf"
-    assert not list((data_dir / "files").glob("second_*.pdf"))
+    assert not list((data_dir / "files").glob("second*.pdf"))
 
 
 def test_repeated_source_in_batch_leaves_no_staged_file_orphans(tmp_path: Path) -> None:
@@ -846,3 +846,122 @@ def test_zero_byte_library_db_loads_as_empty_store(tmp_path: Path) -> None:
     store = VectorStore(data_dir=data_dir, embedder=FakeEmbedder())
     assert store.list_pdfs() == []
     assert store.chunks == ()
+
+
+def test_same_count_faiss_sqlite_id_desync_rebuilds_index_on_load(tmp_path: Path) -> None:
+    import faiss
+
+    pdf_path = make_pdf(
+        tmp_path / "notes.pdf",
+        ["Linear momentum equals mass times velocity in closed systems."],
+    )
+    data_dir = tmp_path / "store"
+    embedder = FakeEmbedder()
+    store = VectorStore(data_dir=data_dir, embedder=embedder)
+    assert store.add_pdf(pdf_path, enable_ocr=False) == 1
+
+    # Simulate a crash/restore leaving faiss.index with the same ntotal (1)
+    # but a stale chunk rowid (999) that does not exist in library.db.
+    stale_index = faiss.IndexIDMap2(faiss.IndexFlatIP(embedder.dim))
+    stale_vec = embedder.embed(["notes: Linear momentum equals mass times velocity."])
+    stale_index.add_with_ids(stale_vec, np.asarray([999], dtype=np.int64))
+    (data_dir / "index" / "faiss.index").write_bytes(
+        faiss.serialize_index(stale_index).tobytes()
+    )
+
+    reloaded = VectorStore(data_dir=data_dir, embedder=embedder)
+    hits = reloaded.search("momentum velocity", top_k=3)
+    assert len(hits) == 1
+    assert hits[0].chunk.source == "notes.pdf"
+
+
+def test_keyboard_interrupt_during_add_and_delete_rolls_back_faiss_and_files(
+    tmp_path: Path,
+) -> None:
+    from unittest.mock import patch
+
+    first = make_pdf(tmp_path / "first.pdf", ["First document about momentum conservation."])
+    second = make_pdf(tmp_path / "second.pdf", ["Second document about acceleration laws."])
+    data_dir = tmp_path / "store"
+    store = VectorStore(data_dir=data_dir, embedder=FakeEmbedder())
+    store.add_pdf(first, enable_ocr=False)
+    before_index_bytes = store.faiss_index_path.read_bytes()
+    before_files = sorted(p.name for p in (data_dir / "files").glob("*.pdf"))
+
+    # Interrupt during non-batch add_pdf persist must roll back FAISS, memory, and staged PDF.
+    persist_index = store._persist_index
+    fail_once = True
+
+    def interrupt_after_corrupt_write(index) -> None:
+        nonlocal fail_once
+        if fail_once:
+            fail_once = False
+            store.faiss_index_path.write_bytes(b"partial write")
+            raise KeyboardInterrupt()
+        persist_index(index)
+
+    with (
+        patch.object(store, "_persist_index", side_effect=interrupt_after_corrupt_write),
+        pytest.raises(KeyboardInterrupt),
+    ):
+        store.add_pdf(second, enable_ocr=False)
+
+    assert sorted(p.name for p in (data_dir / "files").glob("*.pdf")) == before_files
+    assert store.faiss_index_path.read_bytes() == before_index_bytes
+    assert [entry["source"] for entry in store.list_pdfs()] == ["first.pdf"]
+    assert store.search("momentum", top_k=1)[0].chunk.source == "first.pdf"
+
+    # Now add second normally, then interrupt during delete_pdf persist.
+    store.add_pdf(second, enable_ocr=False)
+    before_del_bytes = store.faiss_index_path.read_bytes()
+    fail_del = True
+
+    def interrupt_delete(index) -> None:
+        nonlocal fail_del
+        if fail_del:
+            fail_del = False
+            store.faiss_index_path.write_bytes(b"partial delete write")
+            raise KeyboardInterrupt()
+        persist_index(index)
+
+    with (
+        patch.object(store, "_persist_index", side_effect=interrupt_delete),
+        pytest.raises(KeyboardInterrupt),
+    ):
+        store.delete_pdf("second.pdf")
+
+    assert store.faiss_index_path.read_bytes() == before_del_bytes
+    assert sorted(entry["source"] for entry in store.list_pdfs()) == ["first.pdf", "second.pdf"]
+    assert store.search("acceleration", top_k=1)[0].chunk.source == "second.pdf"
+
+
+def test_add_pdf_handles_consecutive_dots_in_filename(tmp_path: Path) -> None:
+    pdf_path = make_pdf(
+        tmp_path / "Chapter 1..3 Notes...pdf",
+        ["Kinematics relates displacement, velocity, and acceleration."],
+    )
+    data_dir = tmp_path / "store"
+    store = VectorStore(data_dir=data_dir, embedder=FakeEmbedder())
+    assert store.add_pdf(pdf_path, enable_ocr=False) == 1
+    assert store.list_pdfs() == [{"source": "Chapter 1..3 Notes...pdf", "chunks": 1, "pages": 1}]
+    stored_pdf = store.get_pdf_path("Chapter 1..3 Notes...pdf")
+    assert stored_pdf is not None and stored_pdf.exists()
+    assert ".." not in stored_pdf.name
+
+
+def test_apply_documents_preserves_existing_docs_when_index_is_none(tmp_path: Path) -> None:
+    first = make_pdf(tmp_path / "first.pdf", ["Alpha momentum conservation law."])
+    second = make_pdf(tmp_path / "second.pdf", ["Beta thermodynamics entropy law."])
+    data_dir = tmp_path / "store"
+    embedder = FakeEmbedder()
+    store = VectorStore(data_dir=data_dir, embedder=embedder)
+    store.add_pdf(first, enable_ocr=False)
+
+    # Simulate an in-memory None index while first.pdf still exists in SQLite.
+    store._index = None
+    store.add_pdf(second, enable_ocr=False)
+
+    assert store._index is not None
+    assert store._index.ntotal == 2
+    assert store.search("momentum", top_k=1)[0].chunk.source == "first.pdf"
+    assert store.search("entropy", top_k=1)[0].chunk.source == "second.pdf"
