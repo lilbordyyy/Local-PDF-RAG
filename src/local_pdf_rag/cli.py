@@ -215,6 +215,10 @@ def _build_parser() -> argparse.ArgumentParser:
                 action="store_true",
                 help="Print one structured JSON result instead of live streaming text.",
             )
+            command_parser.add_argument(
+                "--html-out",
+                help="Write a self-contained interactive HTML citation report to this file.",
+            )
 
     list_parser = subparsers.add_parser("list", help="List indexed PDFs in the library.")
     list_parser.add_argument(
@@ -534,6 +538,35 @@ def main(argv: Sequence[str] | None = None) -> int:
                 print(f"Error: {exc}", file=sys.stderr)
                 return 1
 
+            from local_pdf_rag.grounding import build_html_evidence_report, ground_answer
+
+            grounded_spans = ground_answer(answer.answer, answer.sources)
+            if args.html_out:
+                out_path = Path(args.html_out)
+                out_path.parent.mkdir(parents=True, exist_ok=True)
+                report_session = {
+                    "title": args.question[:60].strip() or "local-pdf-rag Evidence Report",
+                    "active_sources": list(args.sources or []),
+                    "turns": [
+                        {
+                            "question": args.question,
+                            "answer": answer.answer,
+                            "sources": [
+                                {
+                                    "source": item.chunk.source,
+                                    "page": item.chunk.page,
+                                    "text": item.chunk.text,
+                                }
+                                for item in answer.sources
+                            ],
+                        }
+                    ],
+                }
+                out_path.write_text(
+                    build_html_evidence_report(report_session),
+                    encoding="utf-8",
+                )
+
             if args.json:
                 payload = {
                     "question": args.question,
@@ -545,6 +578,19 @@ def main(argv: Sequence[str] | None = None) -> int:
                     "used_vision": answer.used_vision,
                     "inspected_pages": inspected_pages,
                     "reasoning": answer.reasoning,
+                    "grounded_spans": [
+                        {
+                            "claim": span.claim,
+                            "source": span.source,
+                            "page": span.page,
+                            "start": span.start,
+                            "end": span.end,
+                            "matched_text": span.matched_text,
+                            "status": span.status,
+                            "score": span.score,
+                        }
+                        for span in grounded_spans
+                    ],
                     "sources": [
                         {
                             "source": item.chunk.source,

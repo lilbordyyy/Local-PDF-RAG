@@ -18,6 +18,7 @@ from local_pdf_rag.config import (
     load_profiles,
     save_active_profile,
 )
+from local_pdf_rag.grounding import build_html_evidence_report
 from local_pdf_rag.ingest import parse_page_range
 from local_pdf_rag.llm import (
     ModelInfo,
@@ -685,15 +686,27 @@ def main() -> None:
                 "active_sources": export_sources,
             }
             markdown = _build_markdown_export(export_session, export_sources)
-            export_name = re.sub(r"[^A-Za-z0-9._-]+", "-", export_title).strip("-")
-            st.download_button(
-                "Export chat (.md)",
-                data=markdown,
-                file_name=f"{export_name or 'chat'}.md",
-                mime="text/markdown",
-                use_container_width=True,
-                key="export_chat_markdown",
-            )
+            html_report = build_html_evidence_report(export_session, export_sources)
+            export_name = re.sub(r"[^A-Za-z0-9._-]+", "-", export_title).strip("-") or "chat"
+            exp_md_col, exp_html_col = st.columns(2)
+            with exp_md_col:
+                st.download_button(
+                    "Export (.md)",
+                    data=markdown,
+                    file_name=f"{export_name}.md",
+                    mime="text/markdown",
+                    use_container_width=True,
+                    key="export_chat_markdown",
+                )
+            with exp_html_col:
+                st.download_button(
+                    "Export (.html)",
+                    data=html_report,
+                    file_name=f"{export_name}.html",
+                    mime="text/html",
+                    use_container_width=True,
+                    key="export_chat_html",
+                )
 
         st.divider()
 
