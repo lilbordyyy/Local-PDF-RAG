@@ -4,7 +4,7 @@
 
 <p><strong>Ask questions about your PDFs offline, with exact page citations.</strong></p>
 
-[![CI](https://img.shields.io/github/actions/workflow/status/lilbordyyy/Local-PDF-RAG/ci.yml?branch=main&style=flat-square&label=CI&labelColor=0D1117&color=161B22)](https://github.com/lilbordyyy/Local-PDF-RAG/actions/workflows/ci.yml)
+[![CI](https://img.shields.io/github/actions/workflow/status/lilbordyyy/Local-PDF-RAG/ci.yml?branch=main&style=flat-square&label=CI&labelColor=0D1117)](https://github.com/lilbordyyy/Local-PDF-RAG/actions/workflows/ci.yml)
 [![Release](https://img.shields.io/github/v/release/lilbordyyy/Local-PDF-RAG?style=flat-square&label=Release&labelColor=0D1117&color=161B22)](https://github.com/lilbordyyy/Local-PDF-RAG/releases)
 [![Platform](https://img.shields.io/badge/Platform-Windows%20%7C%20Linux%20%7C%20macOS-161B22?style=flat-square&labelColor=0D1117)](https://github.com/lilbordyyy/Local-PDF-RAG#quick-start)
 [![License](https://img.shields.io/badge/License-MIT-161B22?style=flat-square&labelColor=0D1117)](LICENSE)
