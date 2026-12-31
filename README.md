@@ -65,6 +65,17 @@ uv run python scripts/setup_wizard.py --skip-sync
 uv run streamlit run app.py --server.address 127.0.0.1
 ```
 
+On Linux or macOS, clone the repository (or extract the ZIP) and open a terminal inside the folder:
+
+```bash
+git clone https://github.com/lilbordyyy/Local-PDF-RAG.git
+cd Local-PDF-RAG
+```
+
+Install `uv` and Ollama first. Start Ollama (`ollama serve` in a separate terminal, or the Ollama app on macOS), then run the commands above. Open the URL Streamlit prints; the app binds to `127.0.0.1` only, so it is not reachable from other devices.
+
+Common problems: `uv: command not found` means `uv` is not installed or the terminal needs reopening; a connection error to Ollama usually means `ollama serve` is not running; if port 8501 is busy, stop the other Streamlit app or append `--server.port 8502` to the run command.
+
 > [!NOTE]
 > First-time setup downloads ~150 MB of ONNX search models plus your chosen Ollama model. After that, everything works offline. If you downloaded a Release ZIP on Windows, right-click the ZIP, open **Properties**, and check **Unblock** before extracting.
 
