@@ -6,6 +6,12 @@
   <img src="docs/hero-dark.svg" width="880" alt="Local-PDF-RAG offline pipeline and sample cited answer">
 </picture>
 
+<p>
+  <a href="https://github.com/lilbordyyy/Local-PDF-RAG/releases"><img src="https://img.shields.io/github/v/release/lilbordyyy/Local-PDF-RAG?style=flat&amp;label=release&amp;labelColor=0D1117&amp;color=FFC799" alt="Latest release"></a>
+  <a href="https://github.com/lilbordyyy/Local-PDF-RAG/actions/workflows/ci.yml"><img src="https://img.shields.io/github/actions/workflow/status/lilbordyyy/Local-PDF-RAG/ci.yml?branch=main&amp;style=flat&amp;label=CI&amp;labelColor=0D1117&amp;color=30D158" alt="CI status"></a>
+  <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-30363D?style=flat&amp;labelColor=0D1117" alt="License: MIT"></a>
+</p>
+
 <p><a href="#quick-start">Quick Start</a> · <a href="#spec">Hardware Tiers</a> · <a href="#faq">FAQ</a> · <a href="https://github.com/lilbordyyy/Local-PDF-RAG/releases">Releases</a></p>
 
 </div>
