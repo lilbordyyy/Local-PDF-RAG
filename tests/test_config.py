@@ -91,3 +91,16 @@ def test_model_cache_dir_is_persistent_and_respects_overrides(
 
     explicit_dir = tmp_path / "explicit-cache"
     assert get_model_cache_dir(explicit_dir) == explicit_dir
+
+
+def test_inno_setup_script_matches_version_and_user_scope() -> None:
+    from local_pdf_rag import __version__
+
+    repo_root = Path(__file__).resolve().parents[1]
+    iss_path = repo_root / "installer" / "Local-PDF-RAG.iss"
+    assert iss_path.is_file()
+
+    content = iss_path.read_text(encoding="utf-8")
+    assert "PrivilegesRequired=lowest" in content
+    assert r"DefaultDirName={localappdata}\Programs\Local-PDF-RAG" in content
+    assert f'#define AppVersion "{__version__}"' in content

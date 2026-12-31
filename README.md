@@ -42,7 +42,13 @@ Pick the preset that fits your PC during setup.
 
 ## Quick Start
 
-**Windows (PowerShell):**
+**Windows (Installer):**
+
+Download `Local-PDF-RAG-vX.Y.Z-Setup.exe` from the [latest release](https://github.com/lilbordyyy/Local-PDF-RAG/releases/latest) and run it. It installs to `%LOCALAPPDATA%\Programs\Local-PDF-RAG` with no admin rights, adds Start Menu shortcuts, and launches first-time setup.
+
+If Windows SmartScreen warns about an unrecognized publisher, click **More info** -> **Run anyway**.
+
+**Windows (PowerShell / Source or ZIP):**
 
 Clone the repo or extract the release ZIP, then open PowerShell inside `Local-PDF-RAG` and run:
 
@@ -90,7 +96,7 @@ You add PDF files (notes, textbooks, reports) and ask questions in a local chat 
 ---
 
 **How do I uninstall it?**<br>
-Run `uninstall.ps1` to remove indexed data, cached models, or the whole setup cleanly.
+If you used `Setup.exe`, uninstall from Windows **Settings -> Apps** (it also runs `uninstall.ps1` to clean up indexed data and cached models). For source or ZIP installs, run `uninstall.ps1` directly.
 
 </details>
 
