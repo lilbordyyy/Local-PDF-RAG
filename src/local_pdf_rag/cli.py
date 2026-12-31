@@ -506,8 +506,9 @@ def main(argv: Sequence[str] | None = None) -> int:
             )
             return 1
 
-        fallback_vision = profile.vision if model == profile.model else None
-        fallback_ctx = profile.num_ctx if model == profile.model else None
+        is_preset_model = model == profile.model and profile.custom_model is None
+        fallback_vision = profile.vision if is_preset_model else None
+        fallback_ctx = profile.num_ctx if is_preset_model else None
         model_info = client.get_model_info(
             model,
             fallback_vision=fallback_vision,

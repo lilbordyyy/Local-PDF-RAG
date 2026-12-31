@@ -382,3 +382,64 @@ def test_app_reupload_unchanged_pdf_flashes_info_not_no_text_warning(tmp_path: P
     assert not at.exception
     assert any("already indexed (unchanged)" in info.value for info in at.info)
     assert not any("had no readable text" in warn.value for warn in at.warning)
+
+
+def test_app_custom_text_model_does_not_inherit_preset_vision(tmp_path: Path) -> None:
+    from unittest.mock import MagicMock
+
+    from streamlit.testing.v1 import AppTest
+
+    import local_pdf_rag.llm as rag_llm
+
+    data_dir = tmp_path / "store"
+    profile_path = tmp_path / "hardware_profile.json"
+    # Recommended preset defaults to Vision-enabled gemma3:4b (num_ctx=4096).
+    profile_path.write_text(json.dumps({"tier": "recommended"}), encoding="utf-8")
+
+    def _fake_urlopen(self, request, timeout):
+        body = json.loads(request.data.decode("utf-8"))
+        model = body.get("model", "")
+        # Simulate an older Ollama /api/show payload without a `capabilities` field.
+        if model == "llama3.2:3b":
+            payload = {"details": {"families": ["llama"]}}
+        elif model == "qwen2.5:1.5b":
+            payload = {"details": {"families": ["qwen2"]}}
+        else:
+            payload = {"details": {"families": ["gemma3", "clip"]}}
+        resp = MagicMock()
+        resp.read.return_value = json.dumps(payload).encode("utf-8")
+        resp.__enter__.return_value = resp
+        resp.__exit__.return_value = False
+        return resp
+
+    with (
+        _isolated_apptest_env(data_dir=data_dir, profile_path=profile_path) as mocks,
+        patch.object(rag_llm.OllamaClient, "_urlopen", _fake_urlopen),
+    ):
+        mocks.check_status.return_value = rag_llm.OllamaStatus(
+            running=True,
+            models=["gemma3:4b", "llama3.2:3b", "qwen2.5:1.5b"],
+        )
+        at = AppTest.from_file(str(ROOT_DIR / "app.py")).run(timeout=15)
+        assert not at.exception
+
+        model_box = next(sb for sb in at.sidebar.selectbox if sb.label == "Ollama model")
+        model_box.select("llama3.2:3b").run(timeout=15)
+        assert not at.exception
+
+        saved = json.loads(profile_path.read_text(encoding="utf-8"))
+        assert saved["tier"] == "recommended"
+        assert saved["custom_model"] == "llama3.2:3b"
+        assert saved["vision"] is False
+        vision_box = next(sb for sb in at.sidebar.selectbox if sb.label == "Vision page reading")
+        assert vision_box.disabled is True
+
+        # Built-in text-only model keeps its own profiles.json defaults instead of recommended's.
+        model_box = next(sb for sb in at.sidebar.selectbox if sb.label == "Ollama model")
+        model_box.select("qwen2.5:1.5b").run(timeout=15)
+        assert not at.exception
+
+        saved_qwen = json.loads(profile_path.read_text(encoding="utf-8"))
+        assert saved_qwen["custom_model"] == "qwen2.5:1.5b"
+        assert saved_qwen["vision"] is False
+        assert saved_qwen["num_ctx"] == 2048

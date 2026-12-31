@@ -443,6 +443,13 @@ class _ThinkStreamFilter:
         return remaining, ""
 
 
+def _coerce_text(value: object) -> str:
+    """Convert an optional Ollama JSON text field to str without turning None into 'None'."""
+    if value is None:
+        return ""
+    return str(value)
+
+
 def _profile_defaults_for_model(model: str) -> tuple[bool, int | None]:
     """Look up built-in profiles.json fallback vision and context defaults for a model."""
     try:
@@ -560,7 +567,11 @@ class OllamaClient:
 
         context_length = default_ctx
         top_level_context = data.get("context_length")
-        if isinstance(top_level_context, (int, float)) and int(top_level_context) > 0:
+        if (
+            not isinstance(top_level_context, bool)
+            and isinstance(top_level_context, (int, float))
+            and int(top_level_context) > 0
+        ):
             context_length = int(top_level_context)
         model_info = data.get("model_info", {})
         if isinstance(model_info, dict):
@@ -568,6 +579,7 @@ class OllamaClient:
                 int(value)
                 for key, value in model_info.items()
                 if str(key).lower().endswith("context_length")
+                and not isinstance(value, bool)
                 and isinstance(value, (int, float))
                 and int(value) > 0
             ]
@@ -634,8 +646,8 @@ class OllamaClient:
                         raise OllamaError(f"Ollama error: {data['error']}")
                     if "response" not in data:
                         raise OllamaError("Ollama response missing 'response' field.")
-                    raw = str(data["response"]).strip()
-                    thinking = str(data.get("thinking", "")).strip()
+                    raw = _coerce_text(data["response"]).strip()
+                    thinking = _coerce_text(data.get("thinking")).strip()
                     final_answer, fallback_reasoning = _split_reasoning(raw)
                     reasoning = "\n".join(p for p in (thinking, fallback_reasoning) if p)
                     if reasoning and on_thinking is not None:
@@ -653,10 +665,10 @@ class OllamaClient:
                         raise OllamaError("Unexpected Ollama JSON response.")
                     if "error" in data:
                         raise OllamaError(f"Ollama error: {data['error']}")
-                    thinking = str(data.get("thinking", ""))
+                    thinking = _coerce_text(data.get("thinking"))
                     if thinking and on_thinking is not None:
                         on_thinking(thinking)
-                    chunk = str(data.get("response", ""))
+                    chunk = _coerce_text(data.get("response"))
                     if chunk:
                         visible_chunk, inline_thinking = think_filter.feed(chunk)
                         if inline_thinking and on_thinking is not None:
@@ -733,8 +745,8 @@ class OllamaClient:
                     message = data.get("message")
                     if not isinstance(message, dict) or "content" not in message:
                         raise OllamaError("Ollama response missing 'message.content' field.")
-                    raw = str(message["content"]).strip()
-                    thinking = str(message.get("thinking", "")).strip()
+                    raw = _coerce_text(message["content"]).strip()
+                    thinking = _coerce_text(message.get("thinking")).strip()
                     final_answer, fallback_reasoning = _split_reasoning(raw)
                     reasoning = "\n".join(p for p in (thinking, fallback_reasoning) if p)
                     if reasoning and on_thinking is not None:
@@ -754,10 +766,10 @@ class OllamaClient:
                         raise OllamaError(f"Ollama error: {data['error']}")
                     message = data.get("message")
                     if isinstance(message, dict):
-                        thinking = str(message.get("thinking", ""))
+                        thinking = _coerce_text(message.get("thinking"))
                         if thinking and on_thinking is not None:
                             on_thinking(thinking)
-                        chunk = str(message.get("content", ""))
+                        chunk = _coerce_text(message.get("content"))
                     else:
                         chunk = ""
                     if chunk:

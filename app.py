@@ -90,8 +90,8 @@ def _cached_ollama_status(base_url: str) -> OllamaStatus:
 def _cached_model_info(
     base_url: str,
     model: str,
-    fallback_vision: bool,
-    fallback_num_ctx: int,
+    fallback_vision: bool | None,
+    fallback_num_ctx: int | None,
 ) -> ModelInfo:
     return OllamaClient(base_url=base_url).get_model_info(
         model,
@@ -776,17 +776,20 @@ def main() -> None:
                 if selected_model_choice == "__preset__":
                     save_active_profile(base_preset, DEFAULT_ACTIVE_PROFILE_PATH)
                 else:
+                    is_preset_model = selected_model_choice.lower() == base_preset.model.lower()
+                    fallback_vision = base_preset.vision if is_preset_model else None
+                    fallback_ctx = base_preset.num_ctx if is_preset_model else None
                     picked_info = (
                         _cached_model_info(
                             DEFAULT_OLLAMA_URL,
                             selected_model_choice,
-                            base_preset.vision,
-                            base_preset.num_ctx,
+                            fallback_vision,
+                            fallback_ctx,
                         )
                         if status.running
                         else ModelInfo(
                             model=selected_model_choice,
-                            vision=base_preset.vision,
+                            vision=bool(fallback_vision) if fallback_vision is not None else False,
                             thinking=False,
                             context_length=base_preset.num_ctx,
                         )
@@ -817,11 +820,15 @@ def main() -> None:
                 context_length=active_profile.num_ctx,
             )
             if status.running and client.has_model(active_profile.model, status=status):
+                is_preset_model = (
+                    active_profile.custom_model is None
+                    or active_profile.model.lower() == base_preset.model.lower()
+                )
                 model_info = _cached_model_info(
                     DEFAULT_OLLAMA_URL,
                     active_profile.model,
-                    active_profile.vision,
-                    active_profile.num_ctx,
+                    active_profile.vision if is_preset_model else None,
+                    active_profile.num_ctx if is_preset_model else None,
                 )
                 effective_ctx = (
                     min(active_profile.num_ctx, model_info.context_length)

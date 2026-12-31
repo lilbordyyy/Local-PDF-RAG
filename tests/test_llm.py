@@ -844,3 +844,84 @@ def test_not_found_strips_multi_citation_and_page_variant_trailers(trailing: str
     assert result.answer == NOT_FOUND_MESSAGE
     assert result.citations == []
     assert result.unverified_citations == ()
+
+
+def test_generate_and_chat_ignore_null_response_content_and_thinking() -> None:
+    client = OllamaClient()
+
+    # Non-streaming generate with null thinking or null response.
+    thoughts: list[str] = []
+    with patch.object(
+        client,
+        "_urlopen",
+        return_value=_mock_http_response(
+            {"response": "Voltage equals IR [Physics_Ch4.pdf, p. 2].", "thinking": None}
+        ),
+    ):
+        reply = client.generate("q", model="qwen3:latest", on_thinking=thoughts.append)
+    assert reply == "Voltage equals IR [Physics_Ch4.pdf, p. 2]."
+    assert thoughts == []
+
+    with patch.object(
+        client,
+        "_urlopen",
+        return_value=_mock_http_response({"response": None, "thinking": None}),
+    ):
+        assert client.generate("q", model="qwen3:latest", on_thinking=thoughts.append) == ""
+    assert thoughts == []
+
+    # Streaming generate with null trailing response and null thinking fields.
+    stream_tokens: list[str] = []
+    stream_thoughts: list[str] = []
+    gen_chunks = [
+        {"response": "Voltage equals ", "thinking": None},
+        {"response": "IR.", "thinking": None},
+        {"response": None, "thinking": None, "done": True},
+    ]
+    with patch.object(client, "_urlopen", return_value=_mock_stream_response(gen_chunks)):
+        streamed = client.generate(
+            "q",
+            model="qwen3:latest",
+            on_token=stream_tokens.append,
+            on_thinking=stream_thoughts.append,
+        )
+    assert streamed == "Voltage equals IR."
+    assert stream_tokens == ["Voltage equals ", "IR."]
+    assert stream_thoughts == []
+
+    # Non-streaming and streaming chat with null content / thinking fields.
+    chat_thoughts: list[str] = []
+    chat_payload = {"message": {"content": "Graph peaks.", "thinking": None}}
+    with patch.object(client, "_urlopen", return_value=_mock_http_response(chat_payload)):
+        chat_reply = client.chat("q", model="gemma3:4b", on_thinking=chat_thoughts.append)
+    assert chat_reply == "Graph peaks."
+    assert chat_thoughts == []
+
+    chat_tokens: list[str] = []
+    chat_chunks = [
+        {"message": {"content": "Graph ", "thinking": None}},
+        {"message": {"content": None, "thinking": None}, "done": True},
+    ]
+    with patch.object(client, "_urlopen", return_value=_mock_stream_response(chat_chunks)):
+        streamed_chat = client.chat(
+            "q",
+            model="gemma3:4b",
+            on_token=chat_tokens.append,
+            on_thinking=chat_thoughts.append,
+        )
+    assert streamed_chat == "Graph"
+    assert chat_tokens == ["Graph "]
+    assert chat_thoughts == []
+
+
+def test_get_model_info_ignores_boolean_context_length() -> None:
+    client = OllamaClient(base_url="http://localhost:11434")
+    payload = {
+        "capabilities": ["completion"],
+        "context_length": True,
+        "model_info": {"llama.context_length": True},
+    }
+    with patch.object(client, "_urlopen", return_value=_mock_http_response(payload)):
+        info = client.get_model_info("custom:latest", fallback_context_length=4096)
+
+    assert info.context_length == 4096
