@@ -1,0 +1,200 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Local-PDF-RAG — Offline PDF Q&amp;A with exact citations</title>
+  <meta name="description" content="Hybrid FAISS and SQLite FTS5 search, OCR for scanned pages, and Ollama Vision for diagrams. No cloud APIs or keys.">
+  <meta name="color-scheme" content="light dark">
+  <link rel="stylesheet" href="tokens.css">
+  <link rel="stylesheet" href="site.css">
+</head>
+<body>
+  <a class="gl-skip" href="#main">Skip to content</a>
+
+  <header class="gl-header">
+    <div class="gl-container gl-header-inner">
+      <a class="gl-brand" href="#top">
+        <span class="gl-brand-mark" aria-hidden="true">G</span>
+        <span>Local-PDF-RAG</span>
+      </a>
+      <nav class="gl-nav" aria-label="Primary">
+        <a href="#overview">Overview</a>
+        <a href="#spec">Spec</a>
+        <a href="#quick-start">Quick Start</a>
+        <button class="gl-theme-btn" type="button" id="theme-toggle" aria-label="Toggle color theme">Theme</button>
+      </nav>
+    </div>
+  </header>
+
+  <main id="main">
+    <section id="top" class="gl-band">
+      <div class="gl-container">
+        <span class="gl-eyebrow">Python · Ollama · Offline</span>
+        <h1 class="gl-h1">Ask your PDFs offline, cite every page.</h1>
+        <p class="gl-lead">Hybrid FAISS and SQLite FTS5 search, OCR for scanned pages, and Ollama Vision for diagrams. No cloud APIs or keys.</p>
+        <div class="gl-actions">
+          <a class="gl-btn gl-btn--primary" href="https://github.com/lilbordyyy/Local-PDF-RAG/releases">View Releases</a>
+          <a class="gl-btn" href="https://github.com/lilbordyyy/Local-PDF-RAG">View Repo</a>
+        </div>
+        <div class="gl-hero-media">
+          <picture>
+            <source media="(prefers-color-scheme: dark)" srcset="hero-dark.svg">
+            <source media="(prefers-color-scheme: light)" srcset="hero-light.svg">
+            <img src="hero-dark.svg" width="880" height="280" alt="Local-PDF-RAG — Offline PDF Q&amp;A with exact citations hero preview">
+          </picture>
+        </div>
+      </div>
+    </section>
+
+    <section id="overview" class="gl-band gl-band--alt">
+      <div class="gl-container">
+        <span class="gl-eyebrow">Architecture</span>
+        <h2 class="gl-h2">Fast local retrieval with exact citations.</h2>
+        <div class="gl-bento">
+        <article class="gl-card gl-card--wide">
+          <span class="gl-card-kicker">Hybrid Index</span>
+          <h3>FAISS + FTS5 BM25</h3>
+          <p>BAAI/bge-small-en-v1.5 ONNX embeddings fused with formula-aware BM25 and cross-encoder reranking.</p>
+        </article>
+        <article class="gl-card gl-card--wide">
+          <span class="gl-card-kicker">Multimodal</span>
+          <h3>OCR &amp; Ollama Vision</h3>
+          <p>Reads Markdown tables via pymupdf4llm, runs RapidOCR on scans, and inspects diagrams on 4 GB+ presets.</p>
+        </article>
+        <article class="gl-card">
+          <span class="gl-card-kicker">Workspace</span>
+          <h3>Persistent Sessions</h3>
+          <p>Saves multi-turn chats, PDF collections, and exports offline HTML evidence reports.</p>
+        </article>
+        <article class="gl-card">
+          <span class="gl-card-kicker">CLI &amp; UI</span>
+          <h3>Streamlit + Terminal</h3>
+          <p>Switch between the chat interface and scriptable index, query, ask, and chat commands.</p>
+        </article>
+        <article class="gl-card">
+          <span class="gl-card-kicker">MCP</span>
+          <h3>Local Stdio Server</h3>
+          <p>Expose list_pdfs, search_pdfs, and read_pdf_page to local MCP clients with zero sockets.</p>
+        </article>
+        </div>
+      </div>
+    </section>
+
+    <section id="spec" class="gl-band">
+      <div class="gl-container">
+        <span class="gl-eyebrow">Hardware Tiers</span>
+        <h2 class="gl-h2">Presets for CPU laptops to 8 GB+ GPUs.</h2>
+        <div class="gl-table-wrap">
+          <table class="gl-table">
+            <thead>
+              <tr><th>Tier</th><th>Hardware</th><th>Model</th><th>Vision</th><th>Memory</th></tr>
+            </thead>
+            <tbody>
+            <tr><td>Minimum</td><td>2 GB VRAM or 8 GB RAM CPU</td><td><code>qwen2.5:1.5b</code></td><td>No</td><td>~1.1 GB</td></tr>
+            <tr><td>Recommended</td><td>4 GB VRAM GPU</td><td><code>gemma3:4b</code></td><td>Yes</td><td>~3.3 GB</td></tr>
+            <tr><td>Best</td><td>8 GB+ VRAM GPU</td><td><code>qwen2.5vl:7b</code></td><td>Yes</td><td>~6.0 GB</td></tr>
+            </tbody>
+          </table>
+        </div>
+      </div>
+    </section>
+
+    <section id="quick-start" class="gl-band gl-band--alt">
+      <div class="gl-container">
+        <span class="gl-eyebrow">Quick Start</span>
+        <h2 class="gl-h2">Install and launch in two commands.</h2>
+        <p class="gl-lead">Windows PowerShell scripts handle uv, Ollama checks, and hardware preset selection.</p>
+        <pre class="gl-code"><code>powershell -ExecutionPolicy Bypass -File .\install.ps1
+powershell -ExecutionPolicy Bypass -File .\run.ps1</code></pre>
+      </div>
+    </section>
+
+    <section id="faq" class="gl-band">
+      <div class="gl-container">
+        <span class="gl-eyebrow">FAQ</span>
+        <h2 class="gl-h2">Common questions.</h2>
+        <div class="gl-faq">
+        <details>
+          <summary>Are my PDFs uploaded anywhere?</summary>
+          <p>No. Everything runs locally on your machine through Ollama.</p>
+        </details>
+        <details>
+          <summary>Does it need internet?</summary>
+          <p>Only once during setup to cache ONNX search models and pull your Ollama model.</p>
+        </details>
+        <details>
+          <summary>How fast is hybrid search?</summary>
+          <p>Roughly 5.5 ms per query on CPU with FastEmbed ONNX.</p>
+        </details>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <footer class="gl-footer">
+    <div class="gl-container">
+      <div class="gl-footer-grid">
+        <div>
+          <h4>Local-PDF-RAG</h4>
+          <p style="margin:0;color:var(--gl-text-muted);font-size:14px;max-width:34ch;">Local offline PDF Q&amp;A with exact page citations. MIT licensed.</p>
+        </div>
+        <div>
+          <h4>Project</h4>
+          <ul>
+            <li><a href="https://github.com/lilbordyyy/Local-PDF-RAG">GitHub Repo</a></li>
+            <li><a href="https://github.com/lilbordyyy/Local-PDF-RAG/releases">Releases</a></li>
+          </ul>
+        </div>
+        <div>
+          <h4>Docs</h4>
+          <ul>
+            <li><a href="https://github.com/lilbordyyy/Local-PDF-RAG/blob/main/CONTRIBUTING.md">Contributing</a></li>
+            <li><a href="https://github.com/lilbordyyy/Local-PDF-RAG/blob/main/LICENSE">MIT License</a></li>
+          </ul>
+        </div>
+        <div>
+          <h4>More</h4>
+          <ul>
+            <li><a href="https://github.com/lilbordyyy">lilbordyyy</a></li>
+            <li><a href="https://lilbordyyy.github.io/Finance-HQ/">Finance HQ</a></li>
+          </ul>
+        </div>
+      </div>
+      <div class="gl-footer-meta">
+        <span>Built by <a href="https://github.com/lilbordyyy">lilbordyyy</a> · Gridline Design System</span>
+        <span>Built and tested with help from Google Antigravity.</span>
+      </div>
+    </div>
+  </footer>
+
+  <script>
+    (function () {
+      var root = document.documentElement;
+      var btn = document.getElementById("theme-toggle");
+      var saved = localStorage.getItem("gl-theme");
+      if (saved === "light" || saved === "dark") {
+        root.setAttribute("data-theme", saved);
+      }
+      function label() {
+        var active = root.getAttribute("data-theme");
+        if (!active) {
+          active = window.matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light";
+        }
+        btn.textContent = active === "dark" ? "Light" : "Dark";
+      }
+      label();
+      btn.addEventListener("click", function () {
+        var current = root.getAttribute("data-theme");
+        if (!current) {
+          current = window.matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light";
+        }
+        var next = current === "dark" ? "light" : "dark";
+        root.setAttribute("data-theme", next);
+        localStorage.setItem("gl-theme", next);
+        label();
+      });
+    })();
+  </script>
+</body>
+</html>

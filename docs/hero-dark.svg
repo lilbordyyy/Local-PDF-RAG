@@ -1,0 +1,25 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="880" height="280" viewBox="0 0 880 280" role="img" aria-label="Local-PDF-RAG — Offline PDF Q&amp;A with exact page citations">
+  <rect width="880" height="280" rx="14" fill="#111315"/>
+  <rect x="20" y="20" width="840" height="240" rx="12" fill="#1B1F24" stroke="#2C323B" stroke-width="1.25"/>
+  <!-- Gridline subtle accent rule -->
+  <line x1="20" y1="64" x2="860" y2="64" stroke="#2C323B" stroke-width="1"/>
+  <rect x="44" y="34" width="16" height="16" rx="4" fill="#34D399" fill-opacity="0.16" stroke="#34D399" stroke-width="1"/>
+  <text x="52" y="46" text-anchor="middle" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="10" font-weight="700" fill="#34D399">G</text>
+  <text x="72" y="46" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="11.5" fill="#9AA3AE">lilbordyyy / Local-PDF-RAG</text>
+  <rect x="692" y="31" width="144" height="22" rx="6" fill="#22272E" stroke="#2C323B" stroke-width="1"/>
+  <text x="764" y="46" text-anchor="middle" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="10.5" fill="#22D3EE">Python · Offline</text>
+  <!-- Left editorial block -->
+  <text x="44" y="128" font-family="ui-sans-serif, system-ui, -apple-system, Segoe UI, sans-serif" font-size="30" font-weight="700" fill="#EDEFF2" letter-spacing="-0.6">Local-PDF-RAG.</text>
+  <text x="44" y="160" font-family="ui-sans-serif, system-ui, -apple-system, Segoe UI, sans-serif" font-size="14.5" fill="#9AA3AE">Ask your PDFs offline with exact page citations.</text>
+  <rect x="44" y="192" width="108" height="3" rx="1.5" fill="#34D399"/>
+  <rect x="160" y="192" width="48" height="3" rx="1.5" fill="#22D3EE"/>
+  <text x="44" y="220" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="11" fill="#9AA3AE">Gridline · Dual-Theme · MIT</text>
+  <!-- Right terminal/spec panel -->
+  <rect x="516" y="88" width="320" height="148" rx="10" fill="#16191D" stroke="#2C323B" stroke-width="1"/>
+  <line x1="516" y1="118" x2="836" y2="118" stroke="#2C323B" stroke-width="1"/>
+  <text x="536" y="108" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="11" font-weight="600" fill="#EDEFF2">local-pdf-rag ask</text>
+  <text x="536" y="148" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="11.5" fill="#EDEFF2">$ local-pdf-rag ask &quot;linear momentum?&quot;</text>
+  <text x="536" y="170" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="11.5" fill="#34D399">p = m * v (SI unit: kg m/s)</text>
+  <text x="536" y="192" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="11.5" fill="#22D3EE">cite: [physics_mechanics.pdf, p. 4]</text>
+  <text x="536" y="214" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="11.5" fill="#9AA3AE">mode: hybrid FAISS + FTS5 · 5.5 ms</text>
+</svg>
