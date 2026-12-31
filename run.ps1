@@ -52,6 +52,45 @@ function Update-SessionPath {
     $env:Path = ($Result -join ';')
 }
 
+function Get-EnvSyncStamp {
+    param([Parameter(Mandatory = $true)][string]$RootDir)
+    $Sha = [System.Security.Cryptography.SHA256]::Create()
+    try {
+        $Buffer = New-Object System.IO.MemoryStream
+        try {
+            $Utf8 = New-Object System.Text.UTF8Encoding($false)
+            foreach ($RelPath in @('pyproject.toml', 'uv.lock', '.python-version')) {
+                $FullPath = Join-Path $RootDir $RelPath
+                if (-not (Test-Path -LiteralPath $FullPath -PathType Leaf)) {
+                    return $null
+                }
+                $Bytes = [System.IO.File]::ReadAllBytes($FullPath)
+                $Header = $Utf8.GetBytes(("{0}:{1}`n" -f $RelPath, $Bytes.Length))
+                $Buffer.Write($Header, 0, $Header.Length)
+                $Buffer.Write($Bytes, 0, $Bytes.Length)
+            }
+            $Buffer.Position = 0
+            $HashBytes = $Sha.ComputeHash($Buffer)
+            return ([System.BitConverter]::ToString($HashBytes) -replace '-', '').ToLowerInvariant()
+        }
+        finally {
+            $Buffer.Dispose()
+        }
+    }
+    finally {
+        $Sha.Dispose()
+    }
+}
+
+function Write-EnvSyncStamp {
+    param(
+        [Parameter(Mandatory = $true)][string]$StampPath,
+        [Parameter(Mandatory = $true)][string]$StampValue
+    )
+    $Utf8NoBom = New-Object System.Text.UTF8Encoding($false)
+    [System.IO.File]::WriteAllText($StampPath, ($StampValue + "`n"), $Utf8NoBom)
+}
+
 function Test-OllamaReady {
     param([int]$TimeoutSec = 2)
     $Response = $null
@@ -96,29 +135,77 @@ $ExitCode = 0
 $PrevErrorAction = $ErrorActionPreference
 Push-Location -LiteralPath $RepoRoot
 try {
+    $StreamlitExe = Join-Path $VenvDir 'Scripts\streamlit.exe'
+    $StampPath = Join-Path $VenvDir '.sync-stamp'
+    $ExpectedStamp = Get-EnvSyncStamp -RootDir $RepoRoot
+    $SavedStamp = $null
+    if (Test-Path -LiteralPath $StampPath -PathType Leaf) {
+        try {
+            $Utf8NoBom = New-Object System.Text.UTF8Encoding($false)
+            $SavedStamp = ([System.IO.File]::ReadAllText($StampPath, $Utf8NoBom)).Trim()
+        }
+        catch {
+            $SavedStamp = $null
+        }
+    }
+
+    $HasStreamlit = Test-Path -LiteralPath $StreamlitExe -PathType Leaf
+    $StampValid = (-not [string]::IsNullOrWhiteSpace($ExpectedStamp)) -and ($SavedStamp -eq $ExpectedStamp)
+    if ((-not $HasStreamlit) -or (-not $StampValid)) {
+        Write-Host "Python environment is incomplete or out of date. Syncing locked dependencies..." -ForegroundColor Yellow
+        $ErrorActionPreference = 'Continue'
+        & uv sync --frozen --inexact --offline
+        $SyncCode = $LASTEXITCODE
+        if ($SyncCode -ne 0) {
+            & uv sync --frozen --inexact
+            $SyncCode = $LASTEXITCODE
+        }
+        $ErrorActionPreference = $PrevErrorAction
+        if ($SyncCode -ne 0) {
+            Write-Host "Error: uv sync failed with exit code $SyncCode." -ForegroundColor Red
+            Write-Host "Check your internet connection and re-run: powershell -ExecutionPolicy Bypass -File .\install.ps1"
+            exit $SyncCode
+        }
+        if (-not (Test-Path -LiteralPath $StreamlitExe -PathType Leaf)) {
+            Write-Host "Error: .venv\Scripts\streamlit.exe is still missing after sync." -ForegroundColor Red
+            Write-Host "Re-run setup: powershell -ExecutionPolicy Bypass -File .\install.ps1"
+            exit 1
+        }
+        if (-not [string]::IsNullOrWhiteSpace($ExpectedStamp)) {
+            Write-EnvSyncStamp -StampPath $StampPath -StampValue $ExpectedStamp
+        }
+    }
+
     # Check Ollama connectivity; start it if installed and stopped.
+    $OllamaCmd = Get-Command ollama -ErrorAction SilentlyContinue
     if (Test-OllamaReady) {
         Write-Host "Ollama is running." -ForegroundColor Green
     }
-    elseif (Get-Command ollama -ErrorAction SilentlyContinue) {
+    elseif ($null -ne $OllamaCmd) {
         Write-Host "Starting Ollama in the background..." -ForegroundColor Cyan
         try {
-            $OllamaProc = Start-Process -FilePath 'ollama' -ArgumentList 'serve' -WindowStyle Hidden -PassThru
+            $OllamaProc = Start-Process -FilePath $OllamaCmd.Source -ArgumentList 'serve' -WindowStyle Hidden -PassThru
         }
         catch {
             Write-Host "Warning: could not auto-start Ollama ($($_.Exception.Message))." -ForegroundColor Yellow
         }
 
         $Ready = $false
-        for ($i = 0; $i -lt 10; $i++) {
-            if ($null -ne $OllamaProc -and $OllamaProc.HasExited) {
-                Write-Host "Warning: Ollama process exited early (code $($OllamaProc.ExitCode))." -ForegroundColor Yellow
-                break
-            }
-            Start-Sleep -Seconds 1
-            if (Test-OllamaReady) {
-                $Ready = $true
-                break
+        if ($null -ne $OllamaProc) {
+            for ($i = 0; $i -lt 10; $i++) {
+                if ($OllamaProc.HasExited) {
+                    Write-Host "Warning: Ollama process exited early (code $($OllamaProc.ExitCode))." -ForegroundColor Yellow
+                    break
+                }
+                Start-Sleep -Seconds 1
+                if ($OllamaProc.HasExited) {
+                    Write-Host "Warning: Ollama process exited early (code $($OllamaProc.ExitCode))." -ForegroundColor Yellow
+                    break
+                }
+                if (Test-OllamaReady) {
+                    $Ready = $true
+                    break
+                }
             }
         }
 

@@ -53,6 +53,45 @@ function Update-SessionPath {
     $env:Path = ($Result -join ';')
 }
 
+function Get-EnvSyncStamp {
+    param([Parameter(Mandatory = $true)][string]$RootDir)
+    $Sha = [System.Security.Cryptography.SHA256]::Create()
+    try {
+        $Buffer = New-Object System.IO.MemoryStream
+        try {
+            $Utf8 = New-Object System.Text.UTF8Encoding($false)
+            foreach ($RelPath in @('pyproject.toml', 'uv.lock', '.python-version')) {
+                $FullPath = Join-Path $RootDir $RelPath
+                if (-not (Test-Path -LiteralPath $FullPath -PathType Leaf)) {
+                    return $null
+                }
+                $Bytes = [System.IO.File]::ReadAllBytes($FullPath)
+                $Header = $Utf8.GetBytes(("{0}:{1}`n" -f $RelPath, $Bytes.Length))
+                $Buffer.Write($Header, 0, $Header.Length)
+                $Buffer.Write($Bytes, 0, $Bytes.Length)
+            }
+            $Buffer.Position = 0
+            $HashBytes = $Sha.ComputeHash($Buffer)
+            return ([System.BitConverter]::ToString($HashBytes) -replace '-', '').ToLowerInvariant()
+        }
+        finally {
+            $Buffer.Dispose()
+        }
+    }
+    finally {
+        $Sha.Dispose()
+    }
+}
+
+function Write-EnvSyncStamp {
+    param(
+        [Parameter(Mandatory = $true)][string]$StampPath,
+        [Parameter(Mandatory = $true)][string]$StampValue
+    )
+    $Utf8NoBom = New-Object System.Text.UTF8Encoding($false)
+    [System.IO.File]::WriteAllText($StampPath, ($StampValue + "`n"), $Utf8NoBom)
+}
+
 function Test-OllamaReady {
     param([int]$TimeoutSec = 2)
     $Response = $null
@@ -196,33 +235,55 @@ try {
 
     # [3/4] Install locked Python dependencies
     Write-Host "`n[3/4] Installing Python dependencies (uv sync --frozen)..." -ForegroundColor Cyan
+    $VenvDir = Join-Path $RepoRoot '.venv'
+    $StreamlitExe = Join-Path $VenvDir 'Scripts\streamlit.exe'
+    $StampPath = Join-Path $VenvDir '.sync-stamp'
+    if (Test-Path -LiteralPath $StampPath -PathType Leaf) {
+        Remove-Item -LiteralPath $StampPath -Force -ErrorAction SilentlyContinue
+    }
     & uv sync --frozen
     $SyncCode = $LASTEXITCODE
     if ($SyncCode -ne 0) {
         Write-Host "uv sync --frozen failed with exit code $SyncCode." -ForegroundColor Red
         exit $SyncCode
     }
+    if (-not (Test-Path -LiteralPath $StreamlitExe -PathType Leaf)) {
+        Write-Host "Error: uv sync finished, but .venv\Scripts\streamlit.exe was not found." -ForegroundColor Red
+        exit 1
+    }
+    $ExpectedStamp = Get-EnvSyncStamp -RootDir $RepoRoot
+    if (-not [string]::IsNullOrWhiteSpace($ExpectedStamp)) {
+        Write-EnvSyncStamp -StampPath $StampPath -StampValue $ExpectedStamp
+    }
 
     # Ensure Ollama daemon is running before setup_wizard invokes 'ollama pull'.
     if (-not $SkipPull -and -not (Test-OllamaReady)) {
-        Write-Host "Starting Ollama daemon so the model can be pulled..." -ForegroundColor Cyan
-        try {
-            $OllamaProc = Start-Process -FilePath 'ollama' -ArgumentList 'serve' -WindowStyle Hidden -PassThru
-        }
-        catch {
-            Write-Host "Warning: could not auto-start Ollama ($($_.Exception.Message))." -ForegroundColor Yellow
-        }
-        for ($i = 0; $i -lt 10; $i++) {
-            if ($null -ne $OllamaProc -and $OllamaProc.HasExited) {
-                break
+        $OllamaCmd = Get-Command ollama -ErrorAction SilentlyContinue
+        if ($null -ne $OllamaCmd) {
+            Write-Host "Starting Ollama daemon so the model can be pulled..." -ForegroundColor Cyan
+            try {
+                $OllamaProc = Start-Process -FilePath $OllamaCmd.Source -ArgumentList 'serve' -WindowStyle Hidden -PassThru
             }
-            Start-Sleep -Seconds 1
-            if (Test-OllamaReady) {
-                break
+            catch {
+                Write-Host "Warning: could not auto-start Ollama ($($_.Exception.Message))." -ForegroundColor Yellow
             }
-        }
-        if (-not (Test-OllamaReady)) {
-            Write-Host "Warning: Ollama did not respond at http://127.0.0.1:11434 yet." -ForegroundColor Yellow
+            if ($null -ne $OllamaProc) {
+                for ($i = 0; $i -lt 10; $i++) {
+                    if ($OllamaProc.HasExited) {
+                        break
+                    }
+                    Start-Sleep -Seconds 1
+                    if ($OllamaProc.HasExited) {
+                        break
+                    }
+                    if (Test-OllamaReady) {
+                        break
+                    }
+                }
+            }
+            if (-not (Test-OllamaReady)) {
+                Write-Host "Warning: Ollama did not respond at http://127.0.0.1:11434 yet." -ForegroundColor Yellow
+            }
         }
     }
 
