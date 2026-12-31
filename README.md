@@ -13,40 +13,45 @@
   <a href="LICENSE"><img src="https://img.shields.io/badge/License-MIT-FF453A?style=flat&amp;labelColor=0D1117" alt="License: MIT"></a>
 </p>
 
-<p><a href="#quick-start">Quick Start</a> · <a href="#spec">Hardware Tiers</a> · <a href="#faq">FAQ</a> · <a href="https://github.com/lilbordyyy/Local-PDF-RAG/releases">Releases</a></p>
+<p><a href="#quick-start">Quick Start</a> · <a href="#highlights">Highlights</a> · <a href="#faq">FAQ</a> · <a href="https://github.com/lilbordyyy/Local-PDF-RAG/releases">Releases</a></p>
 
 </div>
 
-Ask questions about local PDFs with no cloud APIs or API keys. Indexing, hybrid retrieval, and Ollama chat run on your machine with `[filename, p. X]` citations.
+Ask questions about your local PDFs with no cloud APIs or API keys. Everything from indexing and hybrid search to Ollama chat runs on your machine, with exact `[filename, p. X]` citations.
 
 
-## Spec
+## Highlights
+
+Add your study PDFs once, then search and chat with them offline from the web UI, terminal, or an MCP client.
+
+- **100% Local & Private:** Your PDFs stay on your machine. Indexing, search, and chat run through Ollama with no cloud calls or API keys.
+- **Exact Page Citations:** Hybrid `BAAI/bge-small-en-v1.5` (`FAISS IndexIDMap2`), SQLite WAL/FTS5 BM25, and ONNX cross-encoder reranking point you to the exact page.
+- **Tables, OCR & Vision:** `pymupdf4llm` reads Markdown tables, table-aware `RapidOCR` handles scanned pages, and Ollama Vision works on `4 GB+` presets (or any local Vision model you pick in Settings).
+- **Persistent Study Workspace:** Save multi-session chat history, group PDFs into named collections, and export Markdown (`.md`) or offline HTML evidence reports (`.html`).
+- **UI, CLI & MCP:** Use the Streamlit chat UI, the terminal CLI (`index`, `list`, `query`, `ask`, `chat`, `delete`), or the optional read-only stdio MCP server.
+
+### Hardware Tiers
+
+Pick the preset that fits your PC during setup.
 
 | Tier | Target Hardware | Model | Vision | Approx. Memory | `num_ctx` | `top_k` |
 | :--- | :--- | :--- | :--- | :--- | :--- | :--- |
-| Minimum | 2 GB VRAM GPU or 8 GB RAM (CPU-only) | `qwen2.5:1.5b` | No (text-only) | ~1.1 GB | `2048` | `3` |
-| Recommended | 4 GB VRAM GPU | `gemma3:4b` | Yes | ~3.3 GB | `4096` | `5` |
-| Best | 8 GB+ VRAM GPU | `qwen2.5vl:7b` | Yes | ~6.0 GB | `8192` | `6` |
-
-Key capabilities:
-- **100% Local & Private:** Runs through Ollama with no cloud calls or API keys.
-- **Exact Page Citations:** Hybrid `BAAI/bge-small-en-v1.5` (`FAISS IndexIDMap2`), SQLite WAL/FTS5 BM25, and ONNX cross-encoder reranking.
-- **Tables, OCR & Vision:** `pymupdf4llm` Markdown tables, table-aware `RapidOCR` on scanned pages, and Ollama Vision on `4 GB+` presets (or any locally installed Vision model picked in Settings).
-- **Persistent Study Workspace:** Multi-session chat history, named PDF collections, and Markdown (`.md`) or interactive offline HTML evidence report (`.html`) exports.
-- **UI, CLI & MCP:** Streamlit chat UI, terminal CLI (`index`, `list`, `query`, `ask`, `chat`, `delete`), and optional read-only stdio MCP server.
+| Minimum | 2 GB VRAM GPU or 8 GB RAM (CPU-only) | `qwen2.5:1.5b` | ![Vision: Text-only](https://img.shields.io/badge/Vision-Text--only-8B949E?style=flat&labelColor=0D1117) | ~1.1 GB | `2048` | `3` |
+| Recommended | 4 GB VRAM GPU | `gemma3:4b` | ![Vision: Included](https://img.shields.io/badge/Vision-Included-30D158?style=flat&labelColor=0D1117) | ~3.3 GB | `4096` | `5` |
+| Best | 8 GB+ VRAM GPU | `qwen2.5vl:7b` | ![Vision: Included](https://img.shields.io/badge/Vision-Included-30D158?style=flat&labelColor=0D1117) | ~6.0 GB | `8192` | `6` |
 
 ## Quick Start
 
 **Windows (PowerShell):**
 
-Clone the repo or extract the release ZIP, then open PowerShell inside `Local-PDF-RAG`:
+Clone the repo or extract the release ZIP, then open PowerShell inside `Local-PDF-RAG` and run:
 
 ```powershell
 powershell -ExecutionPolicy Bypass -File .\install.ps1
 powershell -ExecutionPolicy Bypass -File .\run.ps1
 ```
 
-**Linux / macOS** (requires [uv](https://docs.astral.sh/uv/) and [Ollama](https://ollama.com/download) running via `ollama serve`):
+**Linux / macOS** (make sure [uv](https://docs.astral.sh/uv/) is installed and [Ollama](https://ollama.com/download) is running via `ollama serve`):
 
 ```bash
 uv sync --frozen
@@ -54,25 +59,37 @@ uv run python scripts/setup_wizard.py --skip-sync
 uv run streamlit run app.py --server.address 127.0.0.1
 ```
 
+> [!NOTE]
+> First-time setup downloads ~150 MB of ONNX search models plus your chosen Ollama model. After that, everything works offline. If you downloaded a Release ZIP on Windows, right-click the ZIP, open **Properties**, and check **Unblock** before extracting.
+
 ## Guides
 
 <a id="faq"></a>
 <details>
 <summary><strong>FAQ</strong></summary>
 
-**What does Local-PDF-RAG do?**
+**What does Local-PDF-RAG do?**<br>
 You add PDF files (notes, textbooks, reports) and ask questions in a local chat window. It answers using your PDFs and cites the exact file name and page number.
 
-**Are my PDFs uploaded to the cloud or any AI company?**
-No. Everything runs on your own computer through Ollama, with no API keys or accounts.
+---
 
-**Does it need internet?**
-Only during first-time setup to download the AI models (~150 MB of ONNX search models plus your chosen Ollama model). After that, it works offline.
+**Are my PDFs uploaded to the cloud or any AI company?**<br>
+**No.** Everything runs on your own computer through Ollama, with no API keys or accounts.
 
-**Do I need an expensive GPU or coding skills?**
-No. Run `install.ps1` once, pick your PC tier (even an 8 GB RAM laptop works on the Minimum preset), and launch the chat UI with `run.ps1`.
+---
 
-**How do I uninstall it?**
+**Does it need internet?**<br>
+- First-time setup downloads ~150 MB of ONNX search models plus your chosen Ollama model.
+- After setup, search and chat work offline.
+
+---
+
+**Do I need an expensive GPU or coding skills?**<br>
+**No.** Run `install.ps1` once, pick your PC tier (even an 8 GB RAM laptop works on the Minimum preset), and launch the chat UI with `run.ps1`.
+
+---
+
+**How do I uninstall it?**<br>
 Run `uninstall.ps1` to remove indexed data, cached models, or the whole setup cleanly.
 
 </details>
@@ -101,11 +118,12 @@ flowchart LR
 <summary><strong>Setup Notes, First-Run Cache &amp; Upgrading</strong></summary>
 
 - `install.ps1` checks for `uv` and `Ollama` (offers `winget` install or `-AutoInstall`), runs `uv sync --frozen`, asks for your PC tier (`1` / `2` / `3`), pulls the matching model, and saves `config/hardware_profile.json`.
-- `run.ps1` starts Ollama if stopped and launches Streamlit. `Ctrl+C` stops Streamlit and any Ollama process started by `run.ps1`; pass `-KeepOllama` or `-StopAllOllama` to control shutdown.
+- `run.ps1` starts Ollama if stopped and launches Streamlit. Press `Ctrl+C` to stop Streamlit and any Ollama process started by `run.ps1`; pass `-KeepOllama` or `-StopAllOllama` to control shutdown.
 - First-run ONNX caches: `BAAI/bge-small-en-v1.5` (~67 MB) and `Xenova/ms-marco-MiniLM-L-6-v2` (~80 MB) cache in `~/.cache/local-pdf-rag/fastembed` (override with `FASTEMBED_CACHE_PATH`).
 - Storage: `data/index/library.db`, `data/index/faiss.index`, `data/files/`, `data/sessions/`, and `data/collections.json`. Existing `v2.0.x` `data/library/` stores auto-migrate on first open.
-- **Upgrading from `v2.0.x` (PyTorch) to FastEmbed ONNX:** existing FAISS indexes remain compatible (no re-index required). Run `uninstall.ps1` to remove old PyTorch caches if desired.
-- **Upgrading from `v1.x`:** delete `data\` (or run `uninstall.ps1` option 1) and re-add your PDFs.
+
+> [!TIP]
+> **Upgrading:** From `v2.0.x` (PyTorch) to FastEmbed ONNX, your existing FAISS indexes keep working with no re-index needed (run `uninstall.ps1` to clear old PyTorch caches if you want the space back). From `v1.x`, delete `data\` (or run `uninstall.ps1` option 1) and re-add your PDFs.
 
 </details>
 
