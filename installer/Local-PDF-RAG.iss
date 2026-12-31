@@ -57,7 +57,7 @@ Name: "{autodesktop}\Local-PDF-RAG"; Filename: "{sys}\WindowsPowerShell\v1.0\pow
 Filename: "{sys}\WindowsPowerShell\v1.0\powershell.exe"; Parameters: "-NoProfile -ExecutionPolicy Bypass -File ""{app}\install.ps1"""; WorkingDir: "{app}"; Description: "Run Local-PDF-RAG first-time setup (installs Python deps and picks your Ollama model)"; Flags: postinstall skipifsilent
 
 [UninstallRun]
-Filename: "{sys}\WindowsPowerShell\v1.0\powershell.exe"; Parameters: "-NoProfile -ExecutionPolicy Bypass -File ""{app}\uninstall.ps1"""; WorkingDir: "{app}"; RunOnceId: "LocalPdfRagCleanup"; Flags: skipifsilent waituntilterminated
+Filename: "{sys}\WindowsPowerShell\v1.0\powershell.exe"; Parameters: "-NoProfile -ExecutionPolicy Bypass -File ""{app}\uninstall.ps1"""; WorkingDir: "{app}"; RunOnceId: "LocalPdfRagCleanup"; Flags: waituntilterminated skipifdoesntexist; Check: not UninstallSilent
 
 [UninstallDelete]
 Type: filesandordirs; Name: "{app}\.venv"
