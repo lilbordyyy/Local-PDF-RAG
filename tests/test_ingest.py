@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 from pathlib import Path
 
 import pytest
@@ -77,11 +78,39 @@ def test_chunk_text_large_overlap_makes_steady_progress() -> None:
     assert 2 <= len(chunks) <= 20
 
 
-def test_corrupt_pdf_raises_value_error(tmp_path: Path) -> None:
-    bad_pdf = tmp_path / "corrupt.pdf"
-    bad_pdf.write_bytes(b"not a real pdf file at all")
-    with pytest.raises(ValueError):
-        extract_pages(bad_pdf, enable_ocr=False)
+@pytest.mark.parametrize(
+    ("filename", "contents"),
+    [
+        ("empty.pdf", b""),
+        ("corrupt.pdf", b"not a real pdf file at all"),
+    ],
+)
+def test_unreadable_pdf_raises_value_error(
+    tmp_path: Path, filename: str, contents: bytes
+) -> None:
+    bad_pdf = tmp_path / filename
+    bad_pdf.write_bytes(contents)
+    for read_pdf in (extract_pages, ingest_pdf):
+        with pytest.raises(ValueError, match=re.escape(f"PDF could not be read ({filename})")):
+            read_pdf(bad_pdf, enable_ocr=False)
+
+
+def test_ingest_blank_pdf_returns_no_chunks(tmp_path: Path) -> None:
+    pdf_path = make_pdf(tmp_path / "blank.pdf", ["", "   "])
+    assert extract_pages(pdf_path, enable_ocr=False) == []
+    assert ingest_pdf(pdf_path, enable_ocr=False) == []
+
+
+def test_ingest_blank_pdf_with_empty_offline_ocr_returns_no_chunks(tmp_path: Path) -> None:
+    pdf_path = make_pdf(tmp_path / "blank-scanned.pdf", ["", " "])
+    calls = []
+
+    def empty_ocr(path: Path, page_numbers: list[int]) -> dict[int, str]:
+        calls.append((path, page_numbers))
+        return {page: " " for page in page_numbers}
+
+    assert ingest_pdf(pdf_path, enable_ocr=True, ocr_fn=empty_ocr) == []
+    assert calls == [(pdf_path, [1, 2])]
 
 
 def test_normalize_page_text_preserves_markdown_tables_and_paragraphs() -> None:
