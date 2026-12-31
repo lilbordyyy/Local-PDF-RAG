@@ -229,6 +229,15 @@ powershell -ExecutionPolicy Bypass -File .\uninstall.ps1
 
 </details>
 
+## Contributing
+
+Contributions are welcome — see [CONTRIBUTING.md](CONTRIBUTING.md) and browse [open good first issues](https://github.com/lilbordyyy/Local-PDF-RAG/issues?q=is%3Aopen+label%3A%22good+first+issue%22):
+
+- **Move Linux/macOS troubleshooting tips into FAQ** ([#111](https://github.com/lilbordyyy/Local-PDF-RAG/issues/111)) — `good first issue`
+- **Add offline tests for empty and unreadable PDFs** ([#112](https://github.com/lilbordyyy/Local-PDF-RAG/issues/112)) — `good first issue`
+- **Retrieval & citation benchmarks** — test new PDF layouts or OCR edge cases using `eval/run_eval.py --skip-llm`
+- **Bug fixes & docs** — report broken Windows/Linux/macOS setup steps or tighten unclear FAQ answers
+
 ---
 
 <div align="center">
