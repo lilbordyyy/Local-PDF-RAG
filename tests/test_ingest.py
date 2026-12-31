@@ -380,3 +380,26 @@ def test_extract_pages_mixed_pdf_routes_only_layout_pages(tmp_path: Path) -> Non
         (2, "Layout markdown for page 2."),
         (3, "Scanned OCR content for page 3."),
     ]
+
+
+def test_ingest_lazy_loads_pymupdf_and_skips_pymupdf4llm_for_plain_prose(tmp_path: Path) -> None:
+    import subprocess
+    import sys
+
+    pdf_path = make_pdf(
+        tmp_path / "plain_lazy.pdf",
+        ["Conservation of momentum holds in closed inertial systems without external force."],
+    )
+    code = (
+        "import sys; "
+        "from pathlib import Path; "
+        "import local_pdf_rag.ingest as ing; "
+        "assert 'pymupdf' not in sys.modules; "
+        "assert 'pymupdf4llm' not in sys.modules; "
+        f"pages = ing.extract_pages(Path({str(pdf_path)!r}), enable_ocr=False); "
+        "assert len(pages) == 1 and 'momentum' in pages[0][1].lower(); "
+        "assert 'pymupdf' in sys.modules; "
+        "assert 'pymupdf4llm' not in sys.modules"
+    )
+    proc = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, check=False)
+    assert proc.returncode == 0, proc.stdout + proc.stderr

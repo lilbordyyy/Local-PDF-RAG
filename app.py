@@ -42,10 +42,11 @@ from local_pdf_rag.store import (
     VectorStore,
 )
 from local_pdf_rag.vision import (
+    HighlightedPage,
     PageImage,
     VisionMode,
     collect_page_images,
-    render_store_page,
+    render_highlighted_page,
     should_use_vision,
 )
 
@@ -123,6 +124,68 @@ def _build_markdown_export(session: dict, active_sources: list[str] | None = Non
     return build_markdown_export(session, active_sources, sanitize=_sanitize_markdown_output)
 
 
+def _export_cache_key(
+    title: str,
+    active_sources: list[str],
+    turns: list[dict],
+) -> tuple:
+    """Build a deterministic signature for export caching across Streamlit reruns."""
+    turn_keys = tuple(
+        (
+            str(turn.get("question") or ""),
+            str(turn.get("answer") or ""),
+            tuple(str(c) for c in (turn.get("citations") or ())),
+            tuple(
+                (
+                    str(src.get("source") or ""),
+                    src.get("page"),
+                    str(src.get("text") or ""),
+                )
+                for src in (turn.get("sources") or ())
+                if isinstance(src, dict)
+            ),
+        )
+        for turn in turns
+        if isinstance(turn, dict)
+    )
+    return (title, tuple(active_sources), turn_keys)
+
+
+def _get_cached_exports(
+    export_session: dict,
+    export_title: str,
+    export_sources: list[str],
+) -> tuple[str, str]:
+    """Return cached (markdown, html_report) unless title, sources, or turns changed."""
+    turns = list(export_session.get("turns") or [])
+    cache_key = _export_cache_key(export_title, export_sources, turns)
+    cached = st.session_state.get("_export_cache")
+    if isinstance(cached, tuple) and len(cached) == 3 and cached[0] == cache_key:
+        return cached[1], cached[2]
+    markdown = _build_markdown_export(export_session, export_sources)
+    html_report = build_html_evidence_report(export_session, export_sources)
+    st.session_state["_export_cache"] = (cache_key, markdown, html_report)
+    return markdown, html_report
+
+
+@st.cache_data(max_entries=16, show_spinner=False)
+def _cached_render_highlighted_page(
+    pdf_path_str: str,
+    file_sig: tuple[int, int] | None,
+    page_num: int,
+    highlight_text: str | None,
+    source: str,
+) -> HighlightedPage:
+    """Cache rendered citation preview PNGs keyed by file mtime/size, page, and highlight."""
+    del file_sig
+    return render_highlighted_page(
+        Path(pdf_path_str),
+        page_num,
+        highlight_text=highlight_text,
+        source=source,
+    )
+
+
 def _save_uploaded_pdf(uploaded_file, target_dir: Path) -> Path:
     raw_name = str(uploaded_file.name or "")
     safe_name = re.split(r"[/\\]", raw_name)[-1].strip()
@@ -184,20 +247,36 @@ def _render_page_preview(
     if current_page < 1:
         current_page = 1
 
+    pdf_path = store.get_pdf_path(source)
+    if pdf_path is None:
+        st.info(f"Local PDF copy for `{source}` is not available for preview.")
+        if st.button("Close preview", key=f"preview_close::{turn_id}::{src_idx}"):
+            st.session_state.pop("active_page_preview", None)
+            st.rerun()
+        return
+
     try:
-        rendered = render_store_page(
-            store,
-            source,
+        stat = pdf_path.stat()
+        file_sig: tuple[int, int] | None = (stat.st_mtime_ns, stat.st_size)
+    except OSError:
+        file_sig = None
+
+    try:
+        rendered = _cached_render_highlighted_page(
+            str(pdf_path),
+            file_sig,
             current_page,
-            highlight_text=highlight_text if current_page == cited_page else None,
+            highlight_text if current_page == cited_page else None,
+            source,
         )
     except IndexError:
         try:
-            rendered = render_store_page(
-                store,
-                source,
+            rendered = _cached_render_highlighted_page(
+                str(pdf_path),
+                file_sig,
                 1,
-                highlight_text=highlight_text if cited_page == 1 else None,
+                highlight_text if cited_page == 1 else None,
+                source,
             )
             if isinstance(active, dict):
                 st.session_state["active_page_preview"] = {**active, "current_page": 1}
@@ -209,13 +288,6 @@ def _render_page_preview(
             return
     except (OSError, ValueError, RuntimeError) as exc:
         st.warning(f"Could not render page preview: {exc}")
-        if st.button("Close preview", key=f"preview_close::{turn_id}::{src_idx}"):
-            st.session_state.pop("active_page_preview", None)
-            st.rerun()
-        return
-
-    if rendered is None:
-        st.info(f"Local PDF copy for `{source}` is not available for preview.")
         if st.button("Close preview", key=f"preview_close::{turn_id}::{src_idx}"):
             st.session_state.pop("active_page_preview", None)
             st.rerun()
@@ -640,7 +712,7 @@ def main() -> None:
             ):
                 if active_session_id is not None:
                     session_store.delete(active_session_id)
-                remaining = session_store.list()
+                remaining = session_store.list_summaries()
                 if remaining:
                     next_id = str(remaining[0]["id"])
                     try:
@@ -685,8 +757,11 @@ def main() -> None:
                 "turns": st.session_state["chat_history"],
                 "active_sources": export_sources,
             }
-            markdown = _build_markdown_export(export_session, export_sources)
-            html_report = build_html_evidence_report(export_session, export_sources)
+            markdown, html_report = _get_cached_exports(
+                export_session,
+                export_title,
+                export_sources,
+            )
             export_name = re.sub(r"[^A-Za-z0-9._-]+", "-", export_title).strip("-") or "chat"
             exp_md_col, exp_html_col = st.columns(2)
             with exp_md_col:
@@ -707,6 +782,8 @@ def main() -> None:
                     use_container_width=True,
                     key="export_chat_html",
                 )
+        else:
+            st.session_state.pop("_export_cache", None)
 
         st.divider()
 

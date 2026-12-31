@@ -9,9 +9,12 @@ import urllib.parse
 import urllib.request
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
+from typing import TYPE_CHECKING
 
 from local_pdf_rag.config import DEFAULT_OLLAMA_URL, load_profiles
-from local_pdf_rag.store import SearchResult
+
+if TYPE_CHECKING:
+    from local_pdf_rag.store import SearchResult
 
 NOT_FOUND_MESSAGE = (
     "The indexed PDFs do not contain enough information to answer this question."

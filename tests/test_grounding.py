@@ -388,3 +388,50 @@ def test_cli_ask_skips_grounding_when_not_json_or_html(tmp_path: Path, capsys) -
             ["ask", "What is Ohms law?", "--model", "qwen2.5:3b", "--data-dir", data_dir]
         )
         assert rc == 0
+
+
+def test_grounding_and_llm_imports_skip_heavy_runtime_modules() -> None:
+    import subprocess
+    import sys
+
+    code = (
+        "import sys, local_pdf_rag.grounding, local_pdf_rag.llm; "
+        "heavy = [m for m in ('faiss', 'numpy', 'pymupdf', 'pymupdf4llm') if m in sys.modules]; "
+        "assert not heavy, f'Unexpected heavy imports: {heavy}'"
+    )
+    proc = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, check=False)
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+
+
+def test_ground_answer_multi_claim_same_page_exact_fuzzy_and_disjoint() -> None:
+    sources = [
+        {
+            "source": "Physics.pdf",
+            "page": 3,
+            "text": "Linear momentum equals mass times velocity in isolated mechanical systems.",
+        },
+        {
+            "source": "Physics.pdf",
+            "page": 3,
+            "text": (
+                "The work-energy theorem states that net work done on a rigid body "
+                "equals the change in its kinetic energy."
+            ),
+        },
+    ]
+    answer = (
+        "Linear momentum equals mass times velocity [Physics.pdf, p. 3].\n"
+        "- Net work done on a rigid body equals change in kinetic energy [Physics.pdf, p. 3].\n"
+        "- Quantum gravity replaces general relativity inside black holes [Physics.pdf, p. 3]."
+    )
+
+    spans = ground_answer(answer, sources)
+    assert len(spans) == 3
+    assert spans[0].status == "exact"
+    assert spans[0].source_index == 0
+    assert spans[1].status == "fuzzy"
+    assert spans[1].source_index == 1
+    assert spans[1].score >= 0.55
+    assert spans[2].status == "ungrounded"
+    assert spans[2].score == 0.0
+    assert spans[2].source_index == -1

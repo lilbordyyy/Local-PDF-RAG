@@ -176,6 +176,183 @@ def _normalize_source_entry(item: object) -> tuple[str, int, str] | None:
     return None
 
 
+@dataclass(slots=True)
+class _PreparedSource:
+    """Pre-tokenized source chunk cached across multiple claims in ground_answer()."""
+
+    text: str
+    tokens: list[tuple[str, int, int]]
+    words: list[str]
+    scan_limit: int
+    content_words: list[str | None]
+    content_set: set[str]
+
+
+def _prepare_source(source_text: str) -> _PreparedSource:
+    tokens = _tokenize_with_spans(source_text)
+    words = [tok for tok, _, _ in tokens]
+    scan_limit = min(len(tokens), _MAX_SOURCE_TOKENS)
+    content_words = [w if w not in _STOPWORDS else None for w in words[:scan_limit]]
+    content_set = {w for w in content_words if w is not None}
+    return _PreparedSource(
+        text=source_text,
+        tokens=tokens,
+        words=words,
+        scan_limit=scan_limit,
+        content_words=content_words,
+        content_set=content_set,
+    )
+
+
+def _align_prepared(
+    claim_tokens: list[str],
+    content_tokens: list[str],
+    claim_content_set: set[str],
+    claim_set: set[str],
+    prepared: _PreparedSource,
+    min_score: float = 0.55,
+) -> tuple[int, int, str, SpanStatus, float]:
+    """Align pre-tokenized claim against a pre-tokenized source chunk."""
+    if len(content_tokens) < 2 or not prepared.text or not prepared.tokens:
+        return (-1, -1, "", "ungrounded", 0.0)
+
+    src_tokens = prepared.tokens
+    src_words = prepared.words
+    claim_len = len(claim_tokens)
+
+    # Exact case-insensitive whitespace-normalized token sequence pass.
+    if claim_len <= len(src_words):
+        first_tok = claim_tokens[0]
+        last_idx = len(src_words) - claim_len + 1
+        idx = 0
+        while idx < last_idx:
+            try:
+                pos = src_words.index(first_tok, idx, last_idx)
+            except ValueError:
+                break
+            if src_words[pos : pos + claim_len] == claim_tokens:
+                start = src_tokens[pos][1]
+                end = src_tokens[pos + claim_len - 1][2]
+                return (start, end, prepared.text[start:end], "exact", 1.0)
+            idx = pos + 1
+
+    # Fast exit when the claim shares zero content tokens with the scanned prefix.
+    if claim_content_set.isdisjoint(prepared.content_set):
+        return (-1, -1, "", "ungrounded", 0.0)
+
+    # Bounded fuzzy sliding-window pass (inspired by langextract's resolver alignment).
+    scan_limit = prepared.scan_limit
+    min_win = max(2, len(content_tokens) // 2)
+    max_win = min(scan_limit, claim_len + _FUZZY_WINDOW_SLACK)
+
+    best_score = 0.0
+    best_span: tuple[int, int] = (-1, -1)
+
+    if min_win <= scan_limit:
+        # Step 1: O(N) incremental sliding-window F1 filtering over bounded windows.
+        win_sizes = sorted(
+            {
+                min(max_win, claim_len),
+                min(max_win, max(min_win, claim_len - 2)),
+                max_win,
+            }
+        )
+        content_words = prepared.content_words
+        claim_content_len = len(claim_content_set)
+        candidates: list[tuple[float, int, int]] = []
+
+        for win_len in win_sizes:
+            if win_len <= 0 or win_len > scan_limit:
+                continue
+            counts: dict[str, int] = {}
+            unique_content = 0
+            overlap_count = 0
+
+            for k in range(win_len):
+                w = content_words[k]
+                if w is not None:
+                    prev = counts.get(w, 0)
+                    if prev == 0:
+                        unique_content += 1
+                        if w in claim_content_set:
+                            overlap_count += 1
+                    counts[w] = prev + 1
+
+            if overlap_count > 0:
+                precision = overlap_count / unique_content
+                recall = overlap_count / claim_content_len
+                f1 = (2.0 * precision * recall) / (precision + recall)
+                if f1 > 0.25:
+                    candidates.append((f1, 0, win_len))
+
+            for i in range(1, scan_limit - win_len + 1):
+                out_w = content_words[i - 1]
+                if out_w is not None:
+                    nxt = counts[out_w] - 1
+                    if nxt == 0:
+                        del counts[out_w]
+                        unique_content -= 1
+                        if out_w in claim_content_set:
+                            overlap_count -= 1
+                    else:
+                        counts[out_w] = nxt
+
+                in_w = content_words[i + win_len - 1]
+                if in_w is not None:
+                    prev = counts.get(in_w, 0)
+                    if prev == 0:
+                        unique_content += 1
+                        if in_w in claim_content_set:
+                            overlap_count += 1
+                    counts[in_w] = prev + 1
+
+                if overlap_count > 0:
+                    precision = overlap_count / unique_content
+                    recall = overlap_count / claim_content_len
+                    f1 = (2.0 * precision * recall) / (precision + recall)
+                    if f1 > 0.25:
+                        candidates.append((f1, i, i + win_len))
+
+        candidates.sort(key=lambda item: item[0], reverse=True)
+        seen_trimmed: set[tuple[int, int]] = set()
+        for f1_score, start_idx, end_idx in candidates[:12]:
+            # Since seq_ratio <= 1.0 and candidates are sorted descending by f1_score,
+            # no remaining candidate can exceed best_score once 0.5*f1 + 0.5 <= best_score.
+            if 0.5 * f1_score + 0.5 <= best_score:
+                break
+            # Trim leading/trailing non-matching tokens for tighter highlight spans.
+            lo = start_idx
+            hi = end_idx - 1
+            while lo < hi and src_words[lo] not in claim_set:
+                lo += 1
+            while hi > lo and src_words[hi] not in claim_set:
+                hi -= 1
+            span_key = (lo, hi)
+            if span_key in seen_trimmed:
+                continue
+            seen_trimmed.add(span_key)
+            trimmed_len = hi - lo + 1
+            min_len = claim_len if claim_len < trimmed_len else trimmed_len
+            len_upper = (2.0 * min_len) / (claim_len + trimmed_len)
+            if max(f1_score, 0.5 * f1_score + 0.5 * len_upper) <= best_score:
+                continue
+            trimmed_words = src_words[lo : hi + 1]
+            matcher = difflib.SequenceMatcher(None, claim_tokens, trimmed_words)
+            if max(f1_score, 0.5 * f1_score + 0.5 * matcher.quick_ratio()) <= best_score:
+                continue
+            seq_ratio = matcher.ratio()
+            combined = max(f1_score, 0.5 * f1_score + 0.5 * seq_ratio)
+            if combined > best_score:
+                best_score = combined
+                best_span = (src_tokens[lo][1], src_tokens[hi][2])
+
+    rounded_score = round(float(best_score), 3)
+    if rounded_score >= min_score and best_span[0] >= 0 and best_span[1] > best_span[0]:
+        start, end = best_span
+        return (start, end, prepared.text[start:end], "fuzzy", rounded_score)
+    return (-1, -1, "", "ungrounded", rounded_score)
+
+
 def align_claim_to_text(
     claim: str,
     source_text: str,
@@ -188,86 +365,15 @@ def align_claim_to_text(
     if len(content_tokens) < 2 or not source_text:
         return (-1, -1, "", "ungrounded", 0.0)
 
-    src_tokens = _tokenize_with_spans(source_text)
-    if not src_tokens:
-        return (-1, -1, "", "ungrounded", 0.0)
-
-    src_words = [tok for tok, _, _ in src_tokens]
-    claim_len = len(claim_tokens)
-
-    # Exact case-insensitive whitespace-normalized token sequence pass.
-    if claim_len <= len(src_words):
-        first_tok = claim_tokens[0]
-        last_idx = len(src_words) - claim_len + 1
-        for i in range(last_idx):
-            if src_words[i] == first_tok and src_words[i : i + claim_len] == claim_tokens:
-                start = src_tokens[i][1]
-                end = src_tokens[i + claim_len - 1][2]
-                return (start, end, source_text[start:end], "exact", 1.0)
-
-    # Bounded fuzzy sliding-window pass (inspired by langextract's resolver alignment).
-    scan_limit = min(len(src_tokens), _MAX_SOURCE_TOKENS)
-    claim_content_set = set(content_tokens)
-    min_win = max(2, len(content_tokens) // 2)
-    max_win = min(scan_limit, claim_len + _FUZZY_WINDOW_SLACK)
-
-    best_score = 0.0
-    best_span: tuple[int, int] = (-1, -1)
-
-    if min_win <= scan_limit:
-        # Step 1: fast candidate filtering by content-token F1 over bounded windows.
-        win_sizes = sorted(
-            {
-                min(max_win, claim_len),
-                min(max_win, max(min_win, claim_len - 2)),
-                max_win,
-            }
-        )
-        candidates: list[tuple[float, int, int]] = []
-        for win_len in win_sizes:
-            if win_len <= 0 or win_len > scan_limit:
-                continue
-            for i in range(scan_limit - win_len + 1):
-                window_words = src_words[i : i + win_len]
-                # Quick skip when the window does not share any claim content token.
-                overlap_count = 0
-                seen_hits: set[str] = set()
-                for w in window_words:
-                    if w in claim_content_set and w not in seen_hits:
-                        seen_hits.add(w)
-                        overlap_count += 1
-                if overlap_count == 0:
-                    continue
-                unique_content = len({w for w in window_words if w not in _STOPWORDS})
-                precision = overlap_count / max(1, unique_content)
-                recall = overlap_count / len(claim_content_set)
-                denom = precision + recall
-                f1 = (2.0 * precision * recall) / denom if denom > 0 else 0.0
-                if f1 > 0.25:
-                    candidates.append((f1, i, i + win_len))
-
-        candidates.sort(key=lambda item: item[0], reverse=True)
-        for f1_score, start_idx, end_idx in candidates[:12]:
-            # Trim leading/trailing non-matching tokens for tighter highlight spans.
-            lo = start_idx
-            hi = end_idx - 1
-            claim_set = set(claim_tokens)
-            while lo < hi and src_words[lo] not in claim_set:
-                lo += 1
-            while hi > lo and src_words[hi] not in claim_set:
-                hi -= 1
-            trimmed_words = src_words[lo : hi + 1]
-            seq_ratio = difflib.SequenceMatcher(None, claim_tokens, trimmed_words).ratio()
-            combined = max(f1_score, 0.5 * f1_score + 0.5 * seq_ratio)
-            if combined > best_score:
-                best_score = combined
-                best_span = (src_tokens[lo][1], src_tokens[hi][2])
-
-    rounded_score = round(float(best_score), 3)
-    if rounded_score >= min_score and best_span[0] >= 0 and best_span[1] > best_span[0]:
-        start, end = best_span
-        return (start, end, source_text[start:end], "fuzzy", rounded_score)
-    return (-1, -1, "", "ungrounded", rounded_score)
+    prepared = _prepare_source(source_text)
+    return _align_prepared(
+        claim_tokens,
+        content_tokens,
+        set(content_tokens),
+        set(claim_tokens),
+        prepared,
+        min_score=min_score,
+    )
 
 
 def ground_answer(
@@ -292,6 +398,7 @@ def ground_answer(
     spans: list[GroundedSpan] = []
     seen_pairs: set[tuple[str, str, int]] = set()
     status_rank: dict[SpanStatus, int] = {"exact": 2, "fuzzy": 1, "ungrounded": 0}
+    prepared_sources: dict[int, _PreparedSource] = {}
 
     for segment in _split_claim_segments(answer):
         citations = extract_citations(segment)
@@ -300,6 +407,11 @@ def ground_answer(
         cleaned_claim = _clean_claim(segment)
         if not cleaned_claim:
             continue
+
+        claim_tokens: list[str] | None = None
+        content_tokens: list[str] = []
+        claim_content_set: set[str] = set()
+        claim_set: set[str] = set()
 
         for citation in citations:
             parsed = _parse_normalized_citation(citation)
@@ -330,11 +442,24 @@ def ground_answer(
                 )
                 continue
 
+            if claim_tokens is None:
+                claim_tokens = [tok for tok, _, _ in _tokenize_with_spans(cleaned_claim)]
+                content_tokens = [tok for tok in claim_tokens if tok not in _STOPWORDS]
+                claim_content_set = set(content_tokens)
+                claim_set = set(claim_tokens)
+
             best: GroundedSpan | None = None
             for src_idx, src_name, page, text in matching_chunks:
-                start, end, matched_text, status, score = align_claim_to_text(
-                    cleaned_claim,
-                    text,
+                prepared = prepared_sources.get(src_idx)
+                if prepared is None:
+                    prepared = _prepare_source(text)
+                    prepared_sources[src_idx] = prepared
+                start, end, matched_text, status, score = _align_prepared(
+                    claim_tokens,
+                    content_tokens,
+                    claim_content_set,
+                    claim_set,
+                    prepared,
                     min_score=min_score,
                 )
                 candidate = GroundedSpan(
@@ -356,6 +481,8 @@ def ground_answer(
                     best.score,
                 ):
                     best = candidate
+                    if best.status == "exact":
+                        break
             if best is not None:
                 spans.append(best)
 

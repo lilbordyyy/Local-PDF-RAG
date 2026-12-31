@@ -6,9 +6,39 @@ import re
 from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
+from typing import TYPE_CHECKING, Any
 
-import pymupdf
-import pymupdf4llm
+if TYPE_CHECKING:
+    import pymupdf
+
+
+def _get_pymupdf() -> Any:
+    mod = globals().get("pymupdf")
+    if mod is None:
+        import pymupdf as _pymupdf
+
+        globals()["pymupdf"] = _pymupdf
+        return _pymupdf
+    return mod
+
+
+def _get_pymupdf4llm() -> Any:
+    mod = globals().get("pymupdf4llm")
+    if mod is None:
+        import pymupdf4llm as _pymupdf4llm
+
+        globals()["pymupdf4llm"] = _pymupdf4llm
+        return _pymupdf4llm
+    return mod
+
+
+def __getattr__(name: str) -> Any:
+    """Lazy-load PyMuPDF and pymupdf4llm only when PDF extraction runs."""
+    if name == "pymupdf":
+        return _get_pymupdf()
+    if name == "pymupdf4llm":
+        return _get_pymupdf4llm()
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
 
 OcrCallback = Callable[[Path, list[int]], dict[int, str]]
 ProgressCallback = Callable[[int, int, int], None]
@@ -94,9 +124,10 @@ def extract_pages(
     min_text_chars: int = 20,
 ) -> list[tuple[int, str]]:
     """Extract non-empty pages as (1-indexed page, Markdown text), with OCR fallback."""
+    pymupdf_mod = _get_pymupdf()
     try:
-        doc = pymupdf.open(str(pdf_path))
-    except (pymupdf.FileDataError, RuntimeError, OSError) as exc:
+        doc = pymupdf_mod.open(str(pdf_path))
+    except (pymupdf_mod.FileDataError, RuntimeError, OSError) as exc:
         raise ValueError(f"PDF could not be read ({pdf_path.name}): {exc}") from exc
 
     page_map: dict[int, str] = {}
@@ -139,8 +170,9 @@ def extract_pages(
                 ocr_candidates.append(page_num)
 
         if layout_pages:
+            pymupdf4llm_mod = _get_pymupdf4llm()
             try:
-                raw_pages = pymupdf4llm.to_markdown(
+                raw_pages = pymupdf4llm_mod.to_markdown(
                     doc,
                     pages=layout_pages,
                     page_chunks=True,

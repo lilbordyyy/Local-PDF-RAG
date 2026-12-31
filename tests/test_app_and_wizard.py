@@ -443,3 +443,111 @@ def test_app_custom_text_model_does_not_inherit_preset_vision(tmp_path: Path) ->
         assert saved_qwen["custom_model"] == "qwen2.5:1.5b"
         assert saved_qwen["vision"] is False
         assert saved_qwen["num_ctx"] == 2048
+
+
+def test_app_caches_exports_and_page_previews_across_reruns(tmp_path: Path) -> None:
+    from conftest import FakeEmbedder, make_pdf
+    from streamlit.testing.v1 import AppTest
+
+    import local_pdf_rag.grounding as rag_grounding
+    import local_pdf_rag.vision as rag_vision
+    from local_pdf_rag.store import VectorStore
+
+    data_dir = tmp_path / "store"
+    profile_path = tmp_path / "hardware_profile.json"
+    profile_path.write_text(json.dumps({"tier": "minimum"}), encoding="utf-8")
+
+    pdf_path = make_pdf(
+        tmp_path / "notes.pdf",
+        [
+            "Page one introduces kinematics.",
+            "Linear momentum equals mass times velocity in closed systems.",
+        ],
+    )
+    seed_store = VectorStore(data_dir=data_dir, embedder=FakeEmbedder())
+    seed_store.add_pdf(pdf_path, enable_ocr=False)
+
+    with (
+        _isolated_apptest_env(data_dir=data_dir, profile_path=profile_path),
+        patch.object(
+            rag_grounding,
+            "build_html_evidence_report",
+            wraps=rag_grounding.build_html_evidence_report,
+        ) as mock_html_report,
+        patch.object(
+            rag_vision,
+            "render_highlighted_page",
+            wraps=rag_vision.render_highlighted_page,
+        ) as mock_render_page,
+    ):
+        at = AppTest.from_file(str(ROOT_DIR / "app.py"))
+        at.session_state["chat_history"] = [
+            {
+                "question": "What is linear momentum?",
+                "answer": "Linear momentum equals mass times velocity [notes.pdf, p. 2].",
+                "found": True,
+                "citations": ["notes.pdf, p. 2"],
+                "unverified_citations": [],
+                "used_vision": False,
+                "inspected_pages": [],
+                "sources": [
+                    {
+                        "source": "notes.pdf",
+                        "page": 2,
+                        "text": "Linear momentum equals mass times velocity in closed systems.",
+                        "thumb": None,
+                    }
+                ],
+            }
+        ]
+        at.run(timeout=15)
+        assert not at.exception
+        assert mock_html_report.call_count == 1
+        assert mock_render_page.call_count == 0
+
+        # Open preview: renders p. 2 once, reuses cached HTML export.
+        at.button(key="preview_open::0::1").click().run(timeout=15)
+        assert not at.exception
+        assert mock_html_report.call_count == 1
+        assert mock_render_page.call_count == 1
+
+        # Unrelated sidebar toggle: reuses both cached HTML export and cached p. 2 preview.
+        ocr_cb = next(cb for cb in at.sidebar.checkbox if "OCR" in cb.label)
+        ocr_cb.set_value(False).run(timeout=15)
+        assert not at.exception
+        assert mock_html_report.call_count == 1
+        assert mock_render_page.call_count == 1
+
+        # Navigate Prev to p. 1 (renders p. 1 once), then Next back to p. 2 (cache hit).
+        at.button(key="preview_prev::0::1").click().run(timeout=15)
+        assert not at.exception
+        assert mock_render_page.call_count == 2
+        at.button(key="preview_next::0::1").click().run(timeout=15)
+        assert not at.exception
+        assert mock_render_page.call_count == 2
+        assert mock_html_report.call_count == 1
+
+        # Mutating chat_history invalidates the export cache cleanly.
+        at.session_state["chat_history"] = [
+            *at.session_state["chat_history"],
+            {
+                "question": "Follow up?",
+                "answer": "Page one introduces kinematics [notes.pdf, p. 1].",
+                "found": True,
+                "citations": ["notes.pdf, p. 1"],
+                "unverified_citations": [],
+                "used_vision": False,
+                "inspected_pages": [],
+                "sources": [
+                    {
+                        "source": "notes.pdf",
+                        "page": 1,
+                        "text": "Page one introduces kinematics.",
+                        "thumb": None,
+                    }
+                ],
+            },
+        ]
+        at.run(timeout=15)
+        assert not at.exception
+        assert mock_html_report.call_count == 2
