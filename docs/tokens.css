@@ -1,5 +1,5 @@
-/* Gridline Design System — Tokens (owned by lilbordyyy)
- * Dual-theme warm paper / deep charcoal slate with emerald + cyan accents.
+/* Gridline Design System â€” Tokens (owned by lilbordyyy)
+ * Dual-theme warm paper / GitHub Dark slate with warm peach + crisp white accents.
  * Spatial rhythm: 1260px max width, 144px section top pad (112px mobile),
  * 48px headline bottom margin, 20px bento grid gap.
  */
@@ -21,8 +21,8 @@
   --gl-radius-sm: 8px;
 
   /* Typography */
-  --gl-font-sans: ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
-  --gl-font-mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono", monospace;
+  --gl-font-sans: "Google Sans", ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+  --gl-font-mono: "Cascadia Mono", ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono", monospace;
 
   /* Light theme (default) */
   --gl-bg: #F8F7F4;
@@ -33,52 +33,52 @@
   --gl-border-strong: #B9B6AC;
   --gl-text: #16181A;
   --gl-text-muted: #525860;
-  --gl-accent: #0E7C5B;
-  --gl-accent-hover: #0A6147;
-  --gl-accent-soft: rgba(14, 124, 91, 0.10);
-  --gl-accent-2: #0B7285;
-  --gl-accent-2-soft: rgba(11, 114, 133, 0.10);
+  --gl-accent: #B85D19;
+  --gl-accent-hover: #9A4D14;
+  --gl-accent-soft: rgba(184, 93, 25, 0.10);
+  --gl-accent-2: #16181A;
+  --gl-accent-2-soft: rgba(22, 24, 26, 0.08);
   --gl-on-accent: #FFFFFF;
   --gl-header-bg: rgba(248, 247, 244, 0.90);
 }
 
 @media (prefers-color-scheme: dark) {
   :root:not([data-theme="light"]) {
-    --gl-bg: #111315;
-    --gl-bg-alt: #16191D;
-    --gl-surface: #1B1F24;
-    --gl-surface-2: #22272E;
-    --gl-border: #2C323B;
-    --gl-border-strong: #414956;
-    --gl-text: #EDEFF2;
-    --gl-text-muted: #9AA3AE;
-    --gl-accent: #34D399;
-    --gl-accent-hover: #5EEAD4;
-    --gl-accent-soft: rgba(52, 211, 153, 0.12);
-    --gl-accent-2: #22D3EE;
-    --gl-accent-2-soft: rgba(34, 211, 238, 0.12);
-    --gl-on-accent: #0B1210;
-    --gl-header-bg: rgba(17, 19, 21, 0.90);
+    --gl-bg: #0D1117;
+    --gl-bg-alt: #12161C;
+    --gl-surface: #161B22;
+    --gl-surface-2: #1C2128;
+    --gl-border: #30363D;
+    --gl-border-strong: #484F58;
+    --gl-text: #E6EDF3;
+    --gl-text-muted: #8B949E;
+    --gl-accent: #FFC799;
+    --gl-accent-hover: #FFD7B3;
+    --gl-accent-soft: rgba(255, 199, 153, 0.12);
+    --gl-accent-2: #E6EDF3;
+    --gl-accent-2-soft: rgba(230, 237, 243, 0.10);
+    --gl-on-accent: #0D1117;
+    --gl-header-bg: rgba(13, 17, 23, 0.90);
   }
 }
 
 :root[data-theme="dark"] {
   color-scheme: dark;
-  --gl-bg: #111315;
-  --gl-bg-alt: #16191D;
-  --gl-surface: #1B1F24;
-  --gl-surface-2: #22272E;
-  --gl-border: #2C323B;
-  --gl-border-strong: #414956;
-  --gl-text: #EDEFF2;
-  --gl-text-muted: #9AA3AE;
-  --gl-accent: #34D399;
-  --gl-accent-hover: #5EEAD4;
-  --gl-accent-soft: rgba(52, 211, 153, 0.12);
-  --gl-accent-2: #22D3EE;
-  --gl-accent-2-soft: rgba(34, 211, 238, 0.12);
-  --gl-on-accent: #0B1210;
-  --gl-header-bg: rgba(17, 19, 21, 0.90);
+  --gl-bg: #0D1117;
+  --gl-bg-alt: #12161C;
+  --gl-surface: #161B22;
+  --gl-surface-2: #1C2128;
+  --gl-border: #30363D;
+  --gl-border-strong: #484F58;
+  --gl-text: #E6EDF3;
+  --gl-text-muted: #8B949E;
+  --gl-accent: #FFC799;
+  --gl-accent-hover: #FFD7B3;
+  --gl-accent-soft: rgba(255, 199, 153, 0.12);
+    --gl-accent-2: #E6EDF3;
+    --gl-accent-2-soft: rgba(230, 237, 243, 0.10);
+  --gl-on-accent: #0D1117;
+  --gl-header-bg: rgba(13, 17, 23, 0.90);
 }
 
 :root[data-theme="light"] {

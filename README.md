@@ -18,15 +18,6 @@
 
 Ask questions about local PDFs with no cloud APIs or API keys. Indexing, hybrid retrieval, and Ollama chat run on your machine with `[filename, p. X]` citations.
 
-<div align="center">
-
-<picture>
-  <source media="(prefers-color-scheme: dark)" srcset="docs/bento-dark.svg">
-  <source media="(prefers-color-scheme: light)" srcset="docs/bento-light.svg">
-  <img src="docs/bento-dark.svg" width="880" alt="Local-PDF-RAG capability overview">
-</picture>
-
-</div>
 
 ## Spec
 
