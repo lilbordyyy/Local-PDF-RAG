@@ -60,19 +60,27 @@ uv run streamlit run app.py --server.address 127.0.0.1
 <details>
 <summary><strong>FAQ</strong></summary>
 
-**What does Local-PDF-RAG do?**
+**What does Local-PDF-RAG do?**<br>
 You add PDF files (notes, textbooks, reports) and ask questions in a local chat window. It answers using your PDFs and cites the exact file name and page number.
 
-**Are my PDFs uploaded to the cloud or any AI company?**
-No. Everything runs on your own computer through Ollama, with no API keys or accounts.
+---
 
-**Does it need internet?**
+**Are my PDFs uploaded to the cloud or any AI company?**<br>
+**No.** Everything runs on your own computer through Ollama, with no API keys or accounts.
+
+---
+
+**Does it need internet?**<br>
 Only during first-time setup to download the AI models (~150 MB of ONNX search models plus your chosen Ollama model). After that, it works offline.
 
-**Do I need an expensive GPU or coding skills?**
-No. Run `install.ps1` once, pick your PC tier (even an 8 GB RAM laptop works on the Minimum preset), and launch the chat UI with `run.ps1`.
+---
 
-**How do I uninstall it?**
+**Do I need an expensive GPU or coding skills?**<br>
+**No.** Run `install.ps1` once, pick your PC tier (even an 8 GB RAM laptop works on the Minimum preset), and launch the chat UI with `run.ps1`.
+
+---
+
+**How do I uninstall it?**<br>
 Run `uninstall.ps1` to remove indexed data, cached models, or the whole setup cleanly.
 
 </details>
