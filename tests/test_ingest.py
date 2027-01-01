@@ -5,6 +5,7 @@ from __future__ import annotations
 import re
 from pathlib import Path
 
+import pymupdf
 import pytest
 from conftest import make_pdf
 
@@ -432,3 +433,35 @@ def test_ingest_lazy_loads_pymupdf_and_skips_pymupdf4llm_for_plain_prose(tmp_pat
     )
     proc = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, check=False)
     assert proc.returncode == 0, proc.stdout + proc.stderr
+
+
+def _save_encrypted_pdf(path: Path, text: str, *, user_pw: str) -> None:
+    doc = pymupdf.open()
+    doc.new_page().insert_text((72, 72), text)
+    doc.save(
+        str(path),
+        encryption=pymupdf.PDF_ENCRYPT_AES_256,
+        owner_pw="owner-secret",
+        user_pw=user_pw,
+    )
+    doc.close()
+
+
+def test_extract_pages_rejects_password_protected_pdf(tmp_path: Path) -> None:
+    locked = tmp_path / "locked.pdf"
+    _save_encrypted_pdf(locked, "Secret content that needs a password", user_pw="user-secret")
+
+    with pytest.raises(ValueError, match="password-protected.*locked.pdf"):
+        extract_pages(locked)
+
+
+def test_extract_pages_reads_pdf_with_only_an_owner_password(tmp_path: Path) -> None:
+    owner_only = tmp_path / "owner_only.pdf"
+    _save_encrypted_pdf(
+        owner_only, "This page opens with an empty user password.", user_pw=""
+    )
+
+    pages = extract_pages(owner_only)
+
+    assert [page for page, _ in pages] == [1]
+    assert "empty user password" in pages[0][1]
