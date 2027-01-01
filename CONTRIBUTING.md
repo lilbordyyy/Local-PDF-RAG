@@ -1,6 +1,6 @@
 # Contributing
 
-Thanks for helping improve Local-PDF-RAG. Keep pull requests focused on one change at a time.
+Thanks for helping improve Local-PDF-RAG. We welcome **substantive contributions only** (real features, bug fixes, and benchmarks) — we decline drive-by micro-PRs, typo fixes, and isolated minor test PRs. Link a `help wanted` issue (or open an Issue to discuss first), and disclose any AI assistance.
 
 ## Setup
 
