@@ -435,3 +435,89 @@ def test_ground_answer_multi_claim_same_page_exact_fuzzy_and_disjoint() -> None:
     assert spans[2].status == "ungrounded"
     assert spans[2].score == 0.0
     assert spans[2].source_index == -1
+
+
+def test_ground_answer_ignores_malformed_sources_and_unparseable_citations() -> None:
+    sources = [
+        {"page": 1, "text": "This entry has no source name."},
+        {"source": "Physics.pdf", "text": "This entry has no page number."},
+        {"source": "Physics.pdf", "page": "one", "text": "This entry has a non-numeric page."},
+        object(),
+        {
+            "source": "Physics.pdf",
+            "page": 1,
+            "text": "Linear momentum equals mass times velocity in isolated systems.",
+        },
+    ]
+    answer = (
+        "Linear momentum equals mass times velocity [Physics.pdf, p. 1].\n"
+        "Another statement [Physics.pdf, page one]."
+    )
+
+    spans = ground_answer(answer, sources)
+    assert len(spans) == 1
+    assert spans[0].status == "exact"
+    assert spans[0].source == "Physics.pdf"
+    assert spans[0].page == 1
+    assert spans[0].source_index == 4
+
+
+def test_ground_answer_deduplicates_repeated_claim_source_page() -> None:
+    sources = [
+        {
+            "source": "Physics.pdf",
+            "page": 2,
+            "text": "Ohms law states voltage equals current times resistance.",
+        }
+    ]
+    answer = (
+        "- Ohms law states voltage equals current times resistance [Physics.pdf, p. 2]\n"
+        "- \"Ohms law states voltage equals current times resistance\" [Physics.pdf, p. 2]"
+    )
+
+    spans = ground_answer(answer, sources)
+    assert len(spans) == 1
+    assert spans[0].status == "exact"
+    assert spans[0].source_index == 0
+
+
+def test_ground_answer_reports_ungrounded_for_missing_source_page() -> None:
+    sources = [
+        {
+            "source": "Physics.pdf",
+            "page": 1,
+            "text": "Linear momentum equals mass times velocity in isolated systems.",
+        }
+    ]
+    answer = "Linear momentum equals mass times velocity [Physics.pdf, p. 9]."
+
+    spans = ground_answer(answer, sources)
+    assert len(spans) == 1
+    assert spans[0].status == "ungrounded"
+    assert spans[0].score == 0.0
+    assert spans[0].source == "Physics.pdf"
+    assert spans[0].page == 9
+    assert (spans[0].start, spans[0].end, spans[0].matched_text) == (-1, -1, "")
+    assert spans[0].source_index == -1
+
+
+def test_grounding_helpers_clean_bullets_quotes_and_bracketed_citations() -> None:
+    from local_pdf_rag.grounding import (
+        _clean_claim,
+        _parse_normalized_citation,
+        _split_claim_segments,
+    )
+
+    assert _clean_claim('  - "Momentum equals mass times velocity" [a.pdf, p. 1]  ') == (
+        "Momentum equals mass times velocity"
+    )
+    assert _parse_normalized_citation("a.pdf, p. 12") == ("a.pdf", 12)
+    assert _parse_normalized_citation("a.pdf, p. twelve") is None
+    assert _parse_normalized_citation("a.pdf") is None
+    assert _split_claim_segments(
+        "First claim. [a.pdf, p. 1] Second claim.\n\n- Bullet claim [a.pdf, p. 2]"
+    ) == [
+        "First claim. [a.pdf, p. 1]",
+        "Second claim.",
+        "- Bullet claim [a.pdf, p. 2]",
+    ]
