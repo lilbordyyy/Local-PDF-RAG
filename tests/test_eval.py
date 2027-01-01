@@ -7,6 +7,7 @@ import sys
 from pathlib import Path
 from unittest.mock import patch
 
+import pytest
 from conftest import FakeEmbedder, make_pdf
 
 from local_pdf_rag.ingest import Chunk
@@ -122,3 +123,58 @@ def test_run_evaluation_reranks_retrieval_when_requested(tmp_path: Path) -> None
 
     assert rerank_calls
     assert report["retrieval"]["rerank"] is True
+
+
+def test_run_evaluation_rejects_empty_corpus(tmp_path: Path) -> None:
+    docs_dir = tmp_path / "docs"
+    docs_dir.mkdir()
+    dataset_path = tmp_path / "qa.json"
+    dataset_path.write_text("[]", encoding="utf-8")
+
+    with pytest.raises(FileNotFoundError, match="No PDF files found"):
+        run_evaluation(
+            docs_dir=docs_dir,
+            dataset_path=dataset_path,
+            embedder=FakeEmbedder(),
+            skip_llm=True,
+        )
+
+
+def test_run_evaluation_rejects_malformed_query_json(tmp_path: Path) -> None:
+    docs_dir = tmp_path / "docs"
+    docs_dir.mkdir()
+    make_pdf(docs_dir / "physics.pdf", ["Force equals mass times acceleration."])
+    dataset_path = tmp_path / "qa.json"
+    dataset_path.write_text("[{not valid json", encoding="utf-8")
+
+    with pytest.raises(json.JSONDecodeError):
+        run_evaluation(
+            docs_dir=docs_dir,
+            dataset_path=dataset_path,
+            embedder=FakeEmbedder(),
+            skip_llm=True,
+        )
+
+
+def test_main_fails_without_writing_output_on_empty_corpus(tmp_path: Path) -> None:
+    import run_eval
+
+    docs_dir = tmp_path / "docs"
+    docs_dir.mkdir()
+    dataset_path = tmp_path / "qa.json"
+    dataset_path.write_text("[]", encoding="utf-8")
+    output_path = tmp_path / "results.json"
+
+    with pytest.raises(FileNotFoundError, match="No PDF files found"):
+        run_eval.main(
+            [
+                "--docs-dir",
+                str(docs_dir),
+                "--dataset",
+                str(dataset_path),
+                "--output",
+                str(output_path),
+                "--skip-llm",
+            ]
+        )
+    assert not output_path.exists()
