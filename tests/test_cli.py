@@ -40,6 +40,57 @@ def test_cli_index_list_query_delete(tmp_path: Path, capsys) -> None:
         assert "Deleted mechanics.PDF" in capsys.readouterr().out
 
 
+@patch("local_pdf_rag.store.FastEmbedEmbedder", FakeEmbedder)
+def test_cli_unicode_filename_and_queries(tmp_path: Path, capsys) -> None:
+    import pymupdf
+
+    pdf_path = tmp_path / "資料-résumé.pdf"
+    with pymupdf.open() as doc:
+        doc.new_page().insert_text((72, 72), "A synthetic café example.")
+        doc.save(pdf_path)
+
+    # Keep a second document indexed so deletion cannot hide stale search hits
+    # behind the empty-library shortcut.
+    control = make_pdf(tmp_path / "control.pdf", ["A synthetic compass example."])
+    data_dir = str(tmp_path / "store")
+    for path in (pdf_path, control):
+        assert cli.main(["index", str(path), "--no-ocr", "--data-dir", data_dir]) == 0
+        assert f"Indexed {path.name}: 1 chunk(s)" in capsys.readouterr().out
+
+    assert cli.main(["list", "--data-dir", data_dir]) == 0
+    assert f"- {pdf_path.name} (1 page(s), 1 chunk(s))" in capsys.readouterr().out
+
+    def query(term: str) -> dict:
+        # Disable only semantic retrieval; the hybrid CLI must use real SQLite FTS5.
+        with patch.object(VectorStore, "search", return_value=[]):
+            assert cli.main(
+                ["query", term, "--mode", "hybrid", "--json", "--data-dir", data_dir]
+            ) == 0
+        payload = json.loads(capsys.readouterr().out)
+        assert payload["query"] == term
+        return payload
+
+    # CJK in the filename and accented text in the actual PDF are both searchable.
+    for term in ("資料", "café"):
+        payload = query(term)
+        assert payload["count"] == 1
+        result = payload["results"][0]
+        assert result["source"] == pdf_path.name
+        assert result["citation"] == f"[{pdf_path.name}, p. 1]"
+        assert "café" in result["text"]
+
+    assert query("不存在")["count"] == 0
+
+    assert cli.main(["delete", pdf_path.name, "--data-dir", data_dir]) == 0
+    assert capsys.readouterr().out.strip() == f"Deleted {pdf_path.name} from library."
+    assert cli.main(["list", "--data-dir", data_dir]) == 0
+    assert capsys.readouterr().out.strip() == "- control.pdf (1 page(s), 1 chunk(s))"
+
+    for term in ("資料", "café"):
+        assert query(term)["results"] == []
+    assert [r["source"] for r in query("compass")["results"]] == [control.name]
+
+
 def test_cli_query_with_rerank_flag(tmp_path: Path, capsys) -> None:
     class FakeReranker:
         def score(self, query: str, texts: list[str]) -> list[float]:
