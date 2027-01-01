@@ -231,9 +231,9 @@ powershell -ExecutionPolicy Bypass -File .\uninstall.ps1
 
 ## Contributing
 
-Contributions are welcome — see [CONTRIBUTING.md](CONTRIBUTING.md) and browse [open good first issues](https://github.com/lilbordyyy/Local-PDF-RAG/issues?q=is%3Aopen+label%3A%22good+first+issue%22):
+We welcome **substantive contributions only** (real features, bug fixes, and benchmarks — no drive-by micro-edits or minor test PRs). See [CONTRIBUTING.md](CONTRIBUTING.md) and browse [open `help wanted` issues](https://github.com/lilbordyyy/Local-PDF-RAG/issues?q=is%3Aopen+label%3A%22help+wanted%22):
 
-- **Add offline edge-case tests for grounding citations** ([#118](https://github.com/lilbordyyy/Local-PDF-RAG/issues/118)) — `good first issue`
+- **Refresh eval benchmark on FastEmbed with hardware notes** ([#116](https://github.com/lilbordyyy/Local-PDF-RAG/issues/116)) — `help wanted`
 - **Retrieval & citation benchmarks** — test new PDF layouts or OCR edge cases using `eval/run_eval.py --skip-llm`
 - **Real bug fixes & reproducible reports** — report broken Windows/Linux/macOS setup steps with exact logs and fixes
 
