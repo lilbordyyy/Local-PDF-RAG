@@ -17,7 +17,7 @@
 
 </div>
 
-Ask questions about your local PDFs with no cloud APIs or API keys. Everything from indexing and hybrid search to Ollama chat runs on your machine, with exact `[filename, p. X]` citations.
+I built this to ask questions about my own study PDFs offline with no API bills. Everything from indexing and hybrid search to Ollama chat runs on your machine, with exact `[filename, p. X]` citations.
 
 
 ## Highlights
@@ -231,7 +231,7 @@ powershell -ExecutionPolicy Bypass -File .\uninstall.ps1
 
 ## Contributing
 
-We welcome **substantive contributions only** (real features, bug fixes, and benchmarks — no drive-by micro-edits or minor test PRs). See [CONTRIBUTING.md](CONTRIBUTING.md) and browse [open `help wanted` issues](https://github.com/lilbordyyy/Local-PDF-RAG/issues?q=is%3Aopen+label%3A%22help+wanted%22):
+Issues, bug reports, and PRs are welcome. Check [CONTRIBUTING.md](CONTRIBUTING.md) or browse [open `help wanted` issues](https://github.com/lilbordyyy/Local-PDF-RAG/issues?q=is%3Aopen+label%3A%22help+wanted%22) if you want to help out:
 
 - **Refresh eval benchmark on FastEmbed with hardware notes** ([#116](https://github.com/lilbordyyy/Local-PDF-RAG/issues/116)) — `help wanted`
 - **Retrieval & citation benchmarks** — test new PDF layouts or OCR edge cases using `eval/run_eval.py --skip-llm`
@@ -242,7 +242,5 @@ We welcome **substantive contributions only** (real features, bug fixes, and ben
 <div align="center">
 
 **Built by [lilbordyyy](https://github.com/lilbordyyy)** · [Contributing](CONTRIBUTING.md) · [MIT License](LICENSE) · [Support via Finance HQ](https://lilbordyyy.github.io/Finance-HQ/)
-
-<sub>Built and tested with help from Google Antigravity.</sub>
 
 </div>
